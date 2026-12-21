@@ -339,3 +339,30 @@ def test_error_de_red_no_invalida_cache(monkeypatch):
     assert not providers._is_model_error(Exception("Rate limit reached (429)"))
     assert providers._is_model_error(Exception("Gemini Error: 404"))
     assert providers._is_model_error(Exception("Status 404"))
+
+
+def test_gemini_key_no_va_en_la_url(monkeypatch):
+    # requests incluye la URL en sus excepciones: la key tiene que ir en un header.
+    urls = []
+    def fake(url, *a, **k):
+        urls.append(url)
+        assert k["headers"]["x-goog-api-key"] == "SECRETO"
+        return _Resp({"models": [{"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}],
+                      "candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+    monkeypatch.setattr(providers.requests, "get", fake)
+    monkeypatch.setattr(providers.requests, "post", fake)
+    providers._detect_gemini_model(" SECRETO ")
+    providers._list_ids("gemini", "SECRETO")
+    providers._ask_gemini("hola", None, "SECRETO", "gemini-2.5-flash")
+    assert urls and not any("SECRETO" in u for u in urls)
+
+
+def test_error_en_prueba_de_imagen_no_fija_solo_texto(monkeypatch):
+    # Caso real (Nvidia): "content safety screening is temporarily unavailable" en la
+    # prueba de imagen. No debe quedar guardado como solo-texto por una semana.
+    monkeypatch.setattr(providers, "_candidates", lambda p, k: ["vl"])
+    monkeypatch.setattr(providers, "_ask_raw", _fake_ask({
+        ("vl", False): "OK", ("vl", True): Exception("temporarily unavailable")}))
+    assert providers._probe_model("nvidia", "K", "vl") == (True, None)
+    info = providers._detect_verified("nvidia", "K")
+    assert info["model"] == "vl" and info["multimodal"] and info["verified"] is False

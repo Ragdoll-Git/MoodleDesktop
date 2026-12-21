@@ -91,3 +91,19 @@ def test_instalado_si_persiste(tmp_path, monkeypatch):
     cm.set("GEMINI_API_KEY", "clave")
     assert store[("MoodleDesktop", "GEMINI_API_KEY")] == "clave"
     assert cm.get("GEMINI_API_KEY") == "clave"
+
+
+def test_migra_claves_de_fmoodle(tmp_path, monkeypatch):
+    """Las claves guardadas con el nombre viejo (FMoodle) se mueven a MoodleDesktop."""
+    monkeypatch.delenv("MOODLE_DESKTOP_PORTABLE", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    store = {("FMoodle", "GROQ_API_KEY"): "vieja"}
+    monkeypatch.setattr(cfgmod.keyring, "set_password", lambda s, k, v: store.__setitem__((s, k), v))
+    monkeypatch.setattr(cfgmod.keyring, "get_password", lambda s, k: store.get((s, k)))
+    monkeypatch.setattr(cfgmod.keyring, "delete_password", lambda s, k: store.pop((s, k), None))
+
+    cm = ConfigManager(config_path="config.json", prompts_path="prompts.json")
+    assert cm.get("GROQ_API_KEY") == "vieja"
+    assert store == {("MoodleDesktop", "GROQ_API_KEY"): "vieja"}
+    assert cm.get("GEMINI_API_KEY", "") == ""

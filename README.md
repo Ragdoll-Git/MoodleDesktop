@@ -1,6 +1,6 @@
 # Moodle Desktop 🚀
 
-Moodle Desktop es una aplicación de escritorio nativa para Windows, diseñada para integrar y gestionar de forma centralizada múltiples proveedores de Inteligencia Artificial dentro de plataformas estudiantiles como Moodle para ayuda en temas o asignaturas donde la persona necesita comprender de otra forma el contenido.
+Moodle Desktop es una aplicación de escritorio para Windows (y Linux, en desarrollo), diseñada para integrar y gestionar de forma centralizada múltiples proveedores de Inteligencia Artificial dentro de plataformas estudiantiles como Moodle para ayuda en temas o asignaturas donde la persona necesita comprender de otra forma el contenido.
 
 ## ✨ Características Principales
 
@@ -9,8 +9,8 @@ Moodle Desktop es una aplicación de escritorio nativa para Windows, diseñada p
   * **Groq**
   * **Nvidia Labs**
 
-  La app detecta automáticamente un modelo **multimodal** válido para cada proveedor (consultando sus modelos disponibles). Para Groq, el modelo preferido actual es **Qwen 3.6 27B** (`qwen/qwen3.6-27b`), con soporte de visión y alta velocidad. Ante un fallo, hace **fallback** al siguiente proveedor disponible, quedándose en el que funcione hasta que vuelva a fallar. Los proveedores cuyo modelo no soporta imágenes se omiten cuando la consulta incluye una captura.
-* **🔒 Seguridad Zero-Knowledge:** Todas las claves de API (API Keys) se almacenan de manera completamente segura utilizando el Administrador de Credenciales nativo de Windows (Windows Credential Vault). Las claves jamás se guardan en texto plano.
+  La app detecta automáticamente un modelo **multimodal** para cada proveedor: lista sus modelos y verifica con una consulta de prueba que respondan texto e imagen. El resultado se guarda en caché una semana. Para Groq, el modelo preferido actual es **Qwen 3.8 27B** (`qwen/qwen3.8-27b`). Ante un fallo, hace **fallback** al siguiente proveedor disponible, quedándose en el que funcione hasta que vuelva a fallar. Los proveedores cuyo modelo no soporta imágenes se omiten cuando la consulta incluye una captura.
+* **🔒 Seguridad Zero-Knowledge:** Todas las claves de API (API Keys) se almacenan de manera completamente segura utilizando el Administrador de Credenciales nativo de Windows (Windows Credential Vault). Las claves jamás se guardan en texto plano ni viajan en la URL de las peticiones. Las claves guardadas con el nombre anterior de la app (FMoodle) se migran solas.
 * **🌐 Soporte MCP (Model Context Protocol):** Integración nativa para consumir recursos y herramientas desde servidores MCP remotos o locales, ampliando las capacidades del asistente de IA.
 * **🚀 Modo Portable (RAM-Only):** Puede ejecutarse en modo 100% portable donde los datos residen únicamente en la memoria RAM, sin dejar rastros de configuración o claves en el disco de la computadora.
 * **💻 Interfaz Moderna (PySide6):** UI construida con Qt/PySide6, con soporte de temas, modo siempre-visible (Always on Top) y diseño responsivo.
@@ -19,7 +19,7 @@ Moodle Desktop es una aplicación de escritorio nativa para Windows, diseñada p
 
 ## 📁 Estructura del Proyecto
 
-El repositorio está organizado en dos carpetas según el tipo de distribución:
+El repositorio está organizado en estas carpetas:
 
 ### `PC/` — Aplicación de escritorio (Python / PySide6)
 
@@ -39,9 +39,17 @@ El repositorio está organizado en dos carpetas según el tipo de distribución:
 * `options.html` / `options.js`: Página de opciones y configuración.
 * `prompts.js`: Gestión de prompts personalizados.
 
+### `rust/` — Versión experimental en Rust
+
+Port de la app de escritorio (tray, Alt+Shift+Z, overlay, proveedores, MCP y Configuración) con `eframe`/`egui`. Comparte la configuración y las claves con la versión Python. Arranca en ~0,2 s, el overlay aparece en ~30 ms y es un único `.exe` de 10 MB. Todavía no incluye el auto-updater, el autoinicio ni Linux. Se compila con `cargo build --release` dentro de `rust/`.
+
+### `bench/` — Benchmarks Python vs. Rust
+
+Scripts de medición y resultados en [`bench/RESULTS.md`](bench/RESULTS.md).
+
 ## 🛡️ Versiones y Distribución
 
-El proyecto ofrece **tres formatos de distribución**. La app de escritorio se compila con el script de automatización `PC/build.py` (impulsado por **PyInstaller**), y la extensión se empaqueta como `.zip`. En cada release de GitHub se publican los tres:
+El proyecto ofrece **tres formatos de distribución**. La app de escritorio se compila con el script de automatización `PC/build.py` (impulsado por **PyInstaller**), y la extensión se empaqueta como `.zip`. En cada [release de GitHub](https://github.com/Ragdoll-Git/MoodleDesktop/releases/latest) se publican los tres (los compila GitHub Actions al pushear un tag `MoodleDesktop-v*`):
 
 1. **MoodleDesktop Installer:** Versión de escritorio estándar para instalar permanentemente en el sistema.
 2. **MoodleDesktop Portable:** Un solo `.exe` que puedes llevar en un USB, ejecutar sin permisos de administrador y usar con privacidad absoluta.
@@ -56,7 +64,7 @@ Para aprender cómo instalar, compilar desde el código fuente o configurar tu v
 Sí. La versión instalada (persistente) guarda sus datos en tu carpeta secreta de usuario (`AppData`) para no tener problemas de permisos. Además, si activas la opción "Iniciar automáticamente con Windows" en la configuración, el programa se añadirá al registro interno de tu sistema (`winreg`) y se ejecutará silenciosamente en segundo plano cada vez que enciendas tu computadora.
 
 **¿Dónde se guarda o cómo funciona exactamente la versión Portable?**
-La versión portable (`MoodleDesktop_Portable.exe`) es un archivo único que se genera en la carpeta `PC/dist/` al compilar. Puedes llevarte ese ejecutable en un pendrive a cualquier PC. Al ejecutarse, entra en modo "Zero-Knowledge": no escribe NADA en el disco duro (ni archivos de configuración, ni guarda contraseñas en el administrador de credenciales de Windows). Todo se guarda exclusivamente en la memoria RAM y se pierde de forma segura en cuanto cierras la aplicación.
+La versión portable (`MoodleDesktop_Portable.exe`) es un archivo único que se descarga de la página de Releases (o se genera en `PC/dist/` al compilar). Puedes llevarte ese ejecutable en un pendrive a cualquier PC. Al ejecutarse, entra en modo "Zero-Knowledge": no escribe NADA en el disco duro (ni archivos de configuración, ni guarda contraseñas en el administrador de credenciales de Windows). Todo se guarda exclusivamente en la memoria RAM y se pierde de forma segura en cuanto cierras la aplicación.
 
 **¿Qué pasa con los "warnings" o advertencias naranjas de Inno Setup al compilar el instalador?**
 En versiones modernas de Inno Setup (6+), advertencias como `Warning: Architecture identifier "x64" is deprecated` o referidas al uso de `{pf}` son normales y no rompen tu instalador. De todas formas, la plantilla `inno_setup.iss` de este proyecto ya utiliza la sintaxis moderna (`x64compatible` y `{autopf}`) para evitar esas alertas.
