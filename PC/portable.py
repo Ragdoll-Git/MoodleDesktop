@@ -1,11 +1,9 @@
 import os
 
-# Establecemos la bandera de portable antes de que cualquier módulo se cargue
+# La bandera de portable tiene que estar antes de importar cualquier módulo de la app.
 os.environ["MOODLE_DESKTOP_PORTABLE"] = "1"
 
-# Importamos main que levantará la aplicación normalmente
-import main
+import main  # noqa: E402
 
 if __name__ == "__main__":
-    controller = main.MainController()
-    controller.run()
+    main.MainController().run()

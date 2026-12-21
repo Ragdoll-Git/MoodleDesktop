@@ -1,8 +1,6 @@
 // content.js - Versión Autolimpiable (Force Refresh)
 
 (function () {
-  console.log("Inicializando Gemini Content Script...");
-
   // 1. LIMPIEZA DE ZOMBIES
   // Si existe un listener anterior, lo matamos para que no haya duplicados.
   if (window.geminiListenerRef) {
@@ -36,10 +34,7 @@
       showPopup(`Error: ${request.message}`, false, true);
       sendResponse({ status: "ok" });
     } else if (request.action === 'showQuestionInput') {
-      // CAMBIO: Ya no leemos request.imageData
-      if (isMinimized) {
-        isMinimized = false;
-      }
+      isMinimized = false;
       showQuestionInputPopup();
       sendResponse({ status: "ok" });
     }
@@ -92,7 +87,6 @@
 
   function showQuestionInputPopup() {
     createPopup((container, header) => {
-      // header.querySelector('#gemini-popup-title').textContent = 'Pregunta a la IA';
       header.querySelector('#gemini-popup-title').style.display = 'none'; // Ocular titulo para dar espacio
 
       const extrasContainer = header.querySelector('#gemini-header-extras');
@@ -123,15 +117,13 @@
         };
         extrasContainer.appendChild(promptSelect);
 
-        // 2. Selector PROVEEDOR (Igual que antes)
+        // 2. Selector PROVEEDOR
         const providerSelect = document.createElement('select');
         providerSelect.id = 'gemini-provider-select';
-        // ... (estilos y opciones igual que antes) ...
-        const optGemini = document.createElement('option'); optGemini.value = 'gemini'; optGemini.textContent = 'Gemini';
-        const optGroq = document.createElement('option'); optGroq.value = 'groq'; optGroq.textContent = 'Groq';
-        const optOpenAI = document.createElement('option'); optOpenAI.value = 'openai'; optOpenAI.textContent = 'ChatGPT';
-        const optClaude = document.createElement('option'); optClaude.value = 'claude'; optClaude.textContent = 'Claude';
-        providerSelect.append(optGemini, optGroq, optOpenAI, optClaude);
+        for (const [value, label] of [['gemini', 'Gemini'], ['groq', 'Groq'], ['openai', 'ChatGPT'], ['claude', 'Claude']]) {
+          const opt = document.createElement('option'); opt.value = value; opt.textContent = label;
+          providerSelect.appendChild(opt);
+        }
 
         chrome.storage.local.get(['preferredProvider'], (data) => {
           if (data.preferredProvider) providerSelect.value = data.preferredProvider;
@@ -160,7 +152,7 @@
         });
       }
 
-      // Cuerpo del popup (Igual que antes)
+      // Cuerpo del popup
       const contentDiv = document.createElement('div');
       contentDiv.className = 'gemini-content-body';
       contentDiv.dataset.displayMode = 'flex';
@@ -175,7 +167,7 @@
       sendButton.innerHTML = '&#9166;';
       Object.assign(sendButton.style, { backgroundColor: '#3b82f6', color: '#ffffff', border: 'none', width: '40px', height: '40px', borderRadius: '6px', cursor: 'pointer', fontSize: '20px', flexShrink: '0' });
 
-      // --- LÓGICA DE ENVÍO MODIFICADA ---
+      // --- ENVÍO ---
       const submitQuestion = () => {
         lastQuestionStartTime = Date.now(); // Start timer
         const question = questionInput.value.trim();
@@ -205,11 +197,8 @@
     });
   }
 
-  // --- MODIFICACIÓN EN CLOSEPOPUP (IMPORTANTE) ---
+  // --- CLOSE POPUP ---
   function closePopup(container) {
-    // Avisar al background que pare el Live (ya no necesario, pero dejaremos close cleaner simple)
-
-
     if (isPinned) savePosition(container);
     container.style.opacity = '0';
     setTimeout(() => container.remove(), 300);
@@ -225,13 +214,7 @@
       if (extrasContainer) extrasContainer.innerHTML = '';
 
       if (isAnswer) {
-        let version = "";
-        if (modelName) {
-          if (modelName.includes("3")) version = " (3.0 Flash Preview)";
-          else if (modelName.includes("lite")) version = " (2.5 Lite)";
-          else if (modelName.includes("2.5")) version = " (2.5 Flash)";
-          else version = ` (${modelName})`;
-        }
+        const version = modelName ? ` (${modelName})` : '';
         titleElement.textContent = `Respuesta${version} (${duration}s)`;
       } else {
         titleElement.textContent = 'Procesando...';

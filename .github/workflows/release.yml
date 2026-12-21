@@ -38,7 +38,8 @@ jobs:
         if ($ref -match '(\d+\.\d+(\.\d+)?)') {
           $version = $Matches[1]
         } else {
-          $version = "3.8.2"
+          # Sin tag (workflow_dispatch): usar la versión de PC/version.py
+          $version = (Select-String -Path PC/version.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
         }
         "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
         Write-Host "Versión del release: $version"

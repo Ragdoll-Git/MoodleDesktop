@@ -13,77 +13,42 @@ from core.mcp import inject_context_if_needed
 # Proveedores soportados, en orden de fallback por defecto.
 SUPPORTED_PROVIDERS = ["gemini", "groq", "nvidia"]
 
-_KEY_NAMES = {
-    "gemini": "GEMINI_API_KEY",
-    "groq": "GROQ_API_KEY",
-    "nvidia": "NVIDIA_API_KEY",
-}
+_KEY_NAMES = {p: f"{p.upper()}_API_KEY" for p in SUPPORTED_PROVIDERS}
+_LABELS = {p: p.capitalize() for p in SUPPORTED_PROVIDERS}
 
 # Cache de modelos detectados por (proveedor, api_key):
-# {"model": id, "name": etiqueta, "multimodal": bool}
+# {"model": id, "name": etiqueta, "multimodal": bool, "verified": bool}
 _model_cache = {}
 
-# Substrings que identifican modelos multimodales (visión) en Nvidia.
-# Solo señales precisas: NO usar familias genéricas como "llama-3.2", porque
-# sus variantes -1b/-3b son SOLO texto (únicamente las "-vision-" ven imágenes).
+# Señales precisas de visión en Nvidia. NO usar familias genéricas como "llama-3.2":
+# sus variantes -1b/-3b son solo texto (únicamente las "-vision-" ven imágenes).
 _NVIDIA_VISION_HINTS = (
     "vision", "-vl", "vl-", "vila", "llava", "neva", "paligemma",
     "fuyu", "kosmos", "internvl", "qwen2-vl", "qwen2.5-vl",
 )
-
-
 _NVIDIA_PREFERRED = ("nvidia/nemotron-3.5-super-vl-120b-a12b",)
 
-
-def _nvidia_is_vision(model_id):
-    """True si el id de modelo de Nvidia parece soportar imágenes (visión)."""
-    low = model_id.lower()
-    return any(hint in low for hint in _NVIDIA_VISION_HINTS)
-
-
-# Modelo de Groq que actualmente esta habilitado y es multimodal. Se usa como preferido y como valor
-# por defecto si la detección no encuentra nada mejor.
+# Modelo de Groq habilitado y multimodal: preferido y default si la detección no encuentra nada mejor.
 GROQ_DEFAULT_MODEL = "qwen/qwen3.8-27b"
 _GROQ_VISION_HINTS = ("qwen3", "qwen2.5-vl", "qwen2-vl", "vision", "-vl", "llama-4", "scout", "maverick")
 
+# Los flash más nuevos (p. ej. 3.8) piensan ~30 s por consulta y vencen el timeout:
+# preferimos uno rápido conocido y, si no está, el mejor rankeado.
+_GEMINI_PREFERRED = ("gemini-3.5-flash", "gemini-2.5-flash")
+
+
+def _nvidia_is_vision(model_id):
+    return any(h in model_id.lower() for h in _NVIDIA_VISION_HINTS)
+
 
 def _groq_is_vision(model_id):
-    """True si el id de modelo de Groq parece soportar imágenes (visión)."""
-    low = model_id.lower()
-    return any(hint in low for hint in _GROQ_VISION_HINTS)
+    return any(h in model_id.lower() for h in _GROQ_VISION_HINTS)
 
 
-# ----------------------------- Detección de modelo -----------------------------
-
-def _detect_gemini_model(api_key):
-    """Lista los modelos de Gemini y elige uno multimodal apto (prefiere flash)."""
-    url = "https://generativelanguage.googleapis.com/v1beta/models"
-    resp = requests.get(url, headers={"x-goog-api-key": api_key.strip()}, timeout=15)
-    resp.raise_for_status()
-    candidates = []
-    for m in resp.json().get("models", []):
-        name = m.get("name", "").replace("models/", "")
-        methods = m.get("supportedGenerationMethods", [])
-        low = name.lower()
-        if "generateContent" not in methods or not low.startswith("gemini"):
-            continue
-        if any(x in low for x in ("embedding", "aqa", "imagen", "tts", "image-generation")):
-            continue
-        candidates.append(name)
-
-    if not candidates:
-        raise Exception("No se encontró un modelo Gemini compatible.")
-
-    candidates.sort(key=_gemini_rank, reverse=True)
-    # Los flash más nuevos (p. ej. 3.8) piensan ~30 s por consulta y vencen el timeout:
-    # preferimos uno rápido conocido y, si no está, el mejor rankeado.
-    chosen = next((m for m in _GEMINI_PREFERRED if m in candidates), candidates[0])
-    # Todos los modelos Gemini con generateContent (1.5+/2.x/3.x) son multimodales.
-    return {"model": chosen, "name": f"Gemini ({chosen})", "multimodal": True}
-
-
-# Modelos rápidos preferidos (en orden). Ver _detect_gemini_model.
-_GEMINI_PREFERRED = ("gemini-3.5-flash", "gemini-2.5-flash")
+def _nvidia_vision_ids(ids):
+    # Varios modelos de visión del catálogo ya no tienen función desplegada (404): el preferido
+    # primero; los de embeddings afuera.
+    return [i for i in ids if _nvidia_is_vision(i) and "embed" not in i.lower()]
 
 
 def _gemini_rank(name):
@@ -94,45 +59,44 @@ def _gemini_rank(name):
     return (kind, ver)
 
 
+def _info(provider, model, multimodal, verified=False):
+    return {"model": model, "name": f"{_LABELS[provider]} ({model})", "multimodal": multimodal, "verified": verified}
+
+
+# ----------------- Detección heurística (sin probar; fallback si no se puede verificar) -----------------
+
+def _detect_gemini_model(api_key):
+    """Elige un modelo Gemini multimodal (todos los que tienen generateContent lo son)."""
+    candidates = [i for i in _list_ids("gemini", api_key) if i.lower().startswith("gemini")
+                  and not any(x in i.lower() for x in ("embedding", "aqa", "imagen", "tts", "image-generation"))]
+    if not candidates:
+        raise Exception("No se encontró un modelo Gemini compatible.")
+    candidates.sort(key=_gemini_rank, reverse=True)
+    return _info("gemini", next((m for m in _GEMINI_PREFERRED if m in candidates), candidates[0]), True)
+
+
 def _detect_nvidia_model(api_key):
-    """Lista los modelos de Nvidia (API compatible con OpenAI) y prefiere uno de visión."""
-    url = "https://integrate.api.nvidia.com/v1/models"
-    headers = {"Authorization": f"Bearer {api_key.strip()}", "Accept": "application/json"}
-    resp = requests.get(url, headers=headers, timeout=15)
-    resp.raise_for_status()
-    ids = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
+    """Prefiere un modelo de visión; si no hay, el primero queda como solo-texto."""
+    ids = _list_ids("nvidia", api_key)
     if not ids:
         raise Exception("No se encontró ningún modelo en Nvidia.")
-
-    # Varios modelos de visión del catálogo ya no tienen función desplegada (404);
-    # preferimos uno que funciona y descartamos los de embeddings.
-    vision = [i for i in ids if _nvidia_is_vision(i) and "embed" not in i.lower()]
-    preferred = next((m for m in _NVIDIA_PREFERRED if m in vision), None)
-    if preferred or vision:
-        chosen = preferred or vision[0]
-        return {"model": chosen, "name": f"Nvidia ({chosen})", "multimodal": True}
-    # Sin modelo de visión: queda como solo-texto (se saltea en consultas con imagen).
-    return {"model": ids[0], "name": f"Nvidia ({ids[0]})", "multimodal": False}
+    vision = _nvidia_vision_ids(ids)
+    if vision:
+        return _info("nvidia", next((m for m in _NVIDIA_PREFERRED if m in vision), vision[0]), True)
+    return _info("nvidia", ids[0], False)
 
 
 def _detect_groq_model(api_key):
-    """Lista los modelos de Groq (API compatible con OpenAI) y prefiere uno
-    multimodal. Si no puede detectar, usa el modelo conocido (Qwen 3.6 27B)."""
+    """Prefiere GROQ_DEFAULT_MODEL, luego otro multimodal; sin red, el default."""
     try:
-        url = "https://api.groq.com/openai/v1/models"
-        headers = {"Authorization": f"Bearer {api_key.strip()}", "Accept": "application/json"}
-        resp = requests.get(url, headers=headers, timeout=15)
-        resp.raise_for_status()
-        ids = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
+        ids = _list_ids("groq", api_key)
     except Exception:
         ids = []
-
     if GROQ_DEFAULT_MODEL in ids:
-        chosen = GROQ_DEFAULT_MODEL          # el conocido sigue disponible
+        chosen = GROQ_DEFAULT_MODEL
     else:
-        vision = [i for i in ids if _groq_is_vision(i)]
-        chosen = vision[0] if vision else GROQ_DEFAULT_MODEL
-    return {"model": chosen, "name": f"Groq ({chosen})", "multimodal": True}
+        chosen = next((i for i in ids if _groq_is_vision(i)), GROQ_DEFAULT_MODEL)
+    return _info("groq", chosen, True)
 
 
 # --------------------- Verificación de modelos (texto + imagen) ---------------------
@@ -190,16 +154,11 @@ def _candidates(provider, api_key):
         ordered = ([GROQ_DEFAULT_MODEL] if GROQ_DEFAULT_MODEL in ok else []) \
             + [i for i in ok if _groq_is_vision(i)] + ok
     elif provider == "nvidia":
-        vision = [i for i in ids if _nvidia_is_vision(i) and "embed" not in i.lower()]
+        vision = _nvidia_vision_ids(ids)
         ordered = [m for m in _NVIDIA_PREFERRED if m in vision] + vision
     else:
         raise Exception(f"Proveedor no soportado: {provider}")
-    seen, out = set(), []
-    for m in ordered:
-        if m not in seen:
-            seen.add(m)
-            out.append(m)
-    return out[:_PROBE_MAX_CANDIDATES]
+    return list(dict.fromkeys(ordered))[:_PROBE_MAX_CANDIDATES]
 
 
 def _ask_raw(provider, api_key, model, question, base64_image, timeout, max_tokens=500):
@@ -232,7 +191,6 @@ def _detect_verified(provider, api_key):
     """Elige el primer modelo que responde texto e imagen; si ninguno ve imágenes, el
     primero que responde texto (multimodal=False). Si no se pudo verificar nada
     (sin red, sin cuota...), cae a la heurística de la lista (sin verificar)."""
-    labels = {"gemini": "Gemini", "groq": "Groq", "nvidia": "Nvidia"}
     try:
         cands = _candidates(provider, api_key)
         if cands:
@@ -245,8 +203,7 @@ def _detect_verified(provider, api_key):
                 for model, fut in zip(cands, futures):
                     text_ok, vision_ok = fut.result()
                     if vision_ok:
-                        return {"model": model, "name": f"{labels[provider]} ({model})",
-                                "multimodal": True, "verified": True}
+                        return _info(provider, model, True, True)
                     if text_ok and text_only is None:
                         text_only = model
                     if text_ok and vision_ok is None and uncertain is None:
@@ -255,20 +212,16 @@ def _detect_verified(provider, api_key):
                     # La prueba de imagen dio error (p. ej. caída del proveedor): lo usamos igual,
                     # sin verificar (no se guarda en disco; se reintenta en 1 h). Si de verdad no
                     # ve imágenes, la consulta falla con el error real y sigue el fallback.
-                    return {"model": uncertain, "name": f"{labels[provider]} ({uncertain})",
-                            "multimodal": True, "verified": False}
+                    return _info(provider, uncertain, True, False)
                 if text_only:
-                    return {"model": text_only, "name": f"{labels[provider]} ({text_only})",
-                            "multimodal": False, "verified": True}
+                    return _info(provider, text_only, False, True)
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
     except Exception as exc:
         logging.warning(f"No se pudo verificar modelos de {provider}: {exc}")
 
     detect = {"gemini": _detect_gemini_model, "groq": _detect_groq_model, "nvidia": _detect_nvidia_model}
-    info = dict(detect[provider](api_key))
-    info["verified"] = False
-    return info
+    return {**detect[provider](api_key), "verified": False}
 
 
 # ----------------------------- Cache (memoria + disco, 1 semana) -----------------------------
@@ -393,34 +346,18 @@ def _ask_gemini(question, base64_image, api_key, model, timeout=30, retries=1):
     if not resp or resp.status_code != 200:
         status = resp.status_code if resp else "sin respuesta"
         raise Exception(f"Gemini Error: {status}")
-    data = resp.json()
-    return (
-        data.get("candidates", [{}])[0]
-        .get("content", {})
-        .get("parts", [{}])[0]
-        .get("text", "Sin respuesta.")
-    )
+    return resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "Sin respuesta.")
 
 
 def _ask_openai_compatible(url, model, question, base64_image, api_key, with_image,
                            timeout=30, max_tokens=4000):
     content = [{"type": "text", "text": question}]
     if with_image and base64_image:
-        content.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:image/png;base64,{base64_image}"},
-        })
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": content}],
-        "temperature": 0.4,
-        "max_tokens": max_tokens,
-    }
-    headers = {
-        "Authorization": f"Bearer {api_key.strip()}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{base64_image}"}})
+    payload = {"model": model, "messages": [{"role": "user", "content": content}],
+               "temperature": 0.4, "max_tokens": max_tokens}
+    headers = {"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json",
+               "Accept": "application/json"}
     resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
     if resp.status_code != 200:
         try:
@@ -439,9 +376,7 @@ def _call_provider(provider, question, base64_image, needs_image):
     for attempt in (0, 1):
         info = _resolve_model(provider, key)
         if needs_image and not info["multimodal"]:
-            raise Exception(
-                f"El modelo {info['model']} no soporta imágenes; se omite {provider}."
-            )
+            raise Exception(f"El modelo {info['model']} no soporta imágenes; se omite {provider}.")
         try:
             if provider == "gemini":
                 text = _ask_gemini(question, base64_image, key, info["model"])
@@ -463,27 +398,17 @@ def _call_provider(provider, question, base64_image, needs_image):
 # ----------------------------- Router con fallback -----------------------------
 
 def process_question(question, base64_image, provider, use_mcp):
-    """Procesa la pregunta con fallback multimodal entre proveedores.
-
-    Intenta el proveedor preferido; si falla (o su modelo no soporta imágenes
-    cuando hace falta), va probando los demás. Al primero que funciona se queda
-    fijado como preferido hasta que vuelva a fallar.
-    """
+    """Prueba el proveedor preferido y, si falla (o no ve imágenes cuando hace falta), los demás.
+    El primero que funciona queda fijado como preferido (sticky)."""
     final_question = inject_context_if_needed(question, use_mcp)
     needs_image = bool(base64_image)
-
-    # Cadena: preferido primero, luego el resto de soportados.
-    chain = [provider] + [p for p in SUPPORTED_PROVIDERS if p != provider]
-    chain = [p for p in chain if p in SUPPORTED_PROVIDERS]
-    if not chain:
-        chain = list(SUPPORTED_PROVIDERS)
+    chain = ([provider] if provider in SUPPORTED_PROVIDERS else []) + [p for p in SUPPORTED_PROVIDERS if p != provider]
 
     errors = []
     for index, prov in enumerate(chain):
         try:
             text, name = _call_provider(prov, final_question, base64_image, needs_image)
             if index != 0:
-                # Nos quedamos en el proveedor que funcionó (sticky).
                 config_manager.set("preferredProvider", prov)
                 return text, f"Fallback: {name}"
             return text, name

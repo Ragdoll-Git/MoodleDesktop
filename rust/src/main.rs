@@ -11,7 +11,6 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::json;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -31,38 +30,50 @@ struct Inbox {
     result: Option<Result<(String, String), String>>,
 }
 
+/// Lo que comparten el hilo de UI, el hotkey, el tray y los hilos de trabajo (uno por proceso).
 struct Shared {
-    hwnd: AtomicIsize,
+    hwnd: isize,
     ctx: egui::Context,
     inbox: Mutex<Inbox>,
 }
+static SHARED: OnceLock<Shared> = OnceLock::new();
+fn shared() -> &'static Shared {
+    SHARED.get().expect("Shared se inicializa en App::new")
+}
 
 impl Shared {
-    fn hwnd(&self) -> isize {
-        self.hwnd.load(Ordering::Relaxed)
-    }
-    fn on_hotkey(self: &Arc<Self>) {
-        if win::is_visible(self.hwnd()) {
-            win::hide(self.hwnd());
+    fn on_hotkey(&'static self) {
+        if win::is_visible(self.hwnd) {
+            win::hide(self.hwnd);
             return;
         }
-        let me = self.clone();
         std::thread::spawn(move || {
             let img = match capture::grab() {
                 Ok(i) => i,
                 Err(e) => return eprintln!("Error al capturar: {e}"),
             };
             let b64 = Arc::new(OnceLock::new());
-            me.inbox.lock().unwrap().shot = Some(Shot { theme: capture::theme(&img), b64: b64.clone() });
-            win::place(me.hwnd(), 400.0, 150.0, win::Pos::BottomCenter);
-            me.ctx.request_repaint();
+            self.inbox.lock().unwrap().shot = Some(Shot { theme: capture::theme(&img), b64: b64.clone() });
+            win::place(self.hwnd, 400.0, 150.0, win::Pos::BottomCenter);
+            self.ctx.request_repaint();
             let _ = b64.set(capture::b64(&capture::png(&img, false)));
         });
     }
+    fn open_settings(&self) {
+        self.inbox.lock().unwrap().open_settings = true;
+        win::place(self.hwnd, 460.0, 540.0, win::Pos::Center);
+        self.ctx.request_repaint();
+    }
 }
 
-#[derive(PartialEq, Clone, Copy)]
+/// OVERLAY_OPACITY (compartida con Python): porcentaje 30-100 del fondo del overlay.
+fn opacity() -> u8 {
+    config::get("OVERLAY_OPACITY").and_then(|v| v.as_f64()).unwrap_or(85.0).clamp(30.0, 100.0) as u8
+}
+
+#[derive(PartialEq, Clone, Copy, Default)]
 enum Mode {
+    #[default]
     Hidden,
     Ask,
     Pill,
@@ -70,9 +81,9 @@ enum Mode {
     Settings,
 }
 
+#[derive(Default)]
 struct App {
-    shared: Arc<Shared>,
-    _hotkeys: GlobalHotKeyManager,
+    _hotkeys: Option<GlobalHotKeyManager>, // vivo mientras viva la app
     mode: Mode,
     shot: Option<Shot>,
     focus_input: bool,
@@ -83,6 +94,7 @@ struct App {
     use_mcp: bool,
     question: String,
     answer: Option<Result<(String, String), String>>,
+    opacity: u8, // en Settings es borrador con preview en vivo
     // settings (borrador)
     keys: [String; 3],
     mcp_enabled: bool,
@@ -92,8 +104,6 @@ struct App {
     sel_prompt: Option<usize>,
     tab: u8,
 }
-
-const KEY_NAMES: [&str; 3] = ["GEMINI_API_KEY", "GROQ_API_KEY", "NVIDIA_API_KEY"];
 
 thread_local! {
     static TRAY: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
@@ -105,14 +115,13 @@ impl App {
             RawWindowHandle::Win32(h) => h.hwnd.get(),
             _ => return Err("se requiere Windows".into()),
         };
-        let shared = Arc::new(Shared { hwnd: AtomicIsize::new(hwnd), ctx: cc.egui_ctx.clone(), inbox: Default::default() });
+        let _ = SHARED.set(Shared { hwnd, ctx: cc.egui_ctx.clone(), inbox: Default::default() });
 
         let hotkeys = GlobalHotKeyManager::new()?;
         hotkeys.register(HotKey::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyZ))?;
-        let s = shared.clone();
-        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+        GlobalHotKeyEvent::set_event_handler(Some(|e: GlobalHotKeyEvent| {
             if e.state == HotKeyState::Pressed {
-                s.on_hotkey();
+                shared().on_hotkey();
             }
         }));
 
@@ -121,15 +130,12 @@ impl App {
         let menu = Menu::new();
         menu.append_items(&[&settings_item, &PredefinedMenuItem::separator(), &quit_item])?;
         let (sid, qid) = (settings_item.id().clone(), quit_item.id().clone());
-        let s = shared.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
             if e.id == qid {
                 TRAY.with(|t| t.borrow_mut().take()); // quita el ícono antes de salir
                 std::process::exit(0);
             } else if e.id == sid {
-                s.inbox.lock().unwrap().open_settings = true;
-                win::place(s.hwnd(), 460.0, 540.0, win::Pos::Center);
-                s.ctx.request_repaint();
+                shared().open_settings();
             }
         })));
         let png = image::load_from_memory(include_bytes!("../../PC/images/icon48.png"))?.into_rgba8();
@@ -141,40 +147,20 @@ impl App {
             .build()?;
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
         if std::env::args().any(|a| a == "--settings") {
-            shared.inbox.lock().unwrap().open_settings = true;
-            win::place(shared.hwnd(), 460.0, 540.0, win::Pos::Center);
+            shared().open_settings();
         }
 
         cc.egui_ctx.set_theme(egui::Theme::Dark);
-        Ok(App {
-            shared,
-            _hotkeys: hotkeys,
-            mode: Mode::Hidden,
-            shot: None,
-            focus_input: false,
-            prompts: vec![],
-            prompt_idx: 0,
-            provider: String::new(),
-            use_mcp: false,
-            question: String::new(),
-            answer: None,
-            keys: Default::default(),
-            mcp_enabled: false,
-            mcp_mode: String::new(),
-            mcp_url: String::new(),
-            edit_prompts: vec![],
-            sel_prompt: None,
-            tab: 0,
-        })
+        Ok(App { _hotkeys: Some(hotkeys), ..Default::default() })
     }
 
     fn hide(&mut self) {
         self.mode = Mode::Hidden;
-        win::hide(self.shared.hwnd());
+        win::hide(shared().hwnd);
     }
 
     fn take_inbox(&mut self, ctx: &egui::Context) {
-        let mut inbox = self.shared.inbox.lock().unwrap();
+        let mut inbox = shared().inbox.lock().unwrap();
         if let Some(shot) = inbox.shot.take() {
             ctx.set_theme(if shot.theme == "light" { egui::Theme::Light } else { egui::Theme::Dark });
             self.shot = Some(shot);
@@ -187,15 +173,17 @@ impl App {
             self.question = self.prompts.first().map(|p| p.text.clone()).unwrap_or_default();
             self.mode = Mode::Ask;
             self.focus_input = true;
+            self.opacity = opacity();
         }
         if std::mem::take(&mut inbox.open_settings) {
-            self.keys = KEY_NAMES.map(config::secret);
+            self.keys = providers::PROVIDERS.map(|p| config::secret(providers::key_name(p)));
             self.mcp_enabled = config::get_bool("MCP_ENABLED");
             self.mcp_mode = Some(config::get_str("MCP_MODE")).filter(|m| !m.is_empty()).unwrap_or("local".into());
             self.mcp_url = config::get_str("MCP_URL");
             self.edit_prompts = config::prompts();
             self.sel_prompt = None;
             self.mode = Mode::Settings;
+            self.opacity = opacity();
         }
         if let Some(r) = inbox.result.take() {
             self.answer = Some(r);
@@ -212,14 +200,14 @@ impl App {
             self.mode = Mode::Answer;
             return;
         };
-        let (b64, provider, mcp, shared) = (shot.b64.clone(), self.provider.clone(), self.use_mcp, self.shared.clone());
+        let (b64, provider, mcp) = (shot.b64.clone(), self.provider.clone(), self.use_mcp);
         self.answer = None;
         self.mode = Mode::Pill;
-        win::place(shared.hwnd(), 44.0, 44.0, win::Pos::BottomLeft);
+        win::place(shared().hwnd, 44.0, 44.0, win::Pos::BottomLeft);
         std::thread::spawn(move || {
             let r = providers::process_question(&q, Some(b64.wait()), &provider, mcp);
-            shared.inbox.lock().unwrap().result = Some(r);
-            shared.ctx.request_repaint();
+            shared().inbox.lock().unwrap().result = Some(r);
+            shared().ctx.request_repaint();
         });
     }
 
@@ -253,11 +241,7 @@ impl App {
                 config::set("preferredProvider", json!(self.provider));
             }
             ui.checkbox(&mut self.use_mcp, "MCP");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("x").clicked() || ui.button("—").clicked() {
-                    self.hide();
-                }
-            });
+            self.header_close(ui);
         });
         // Enter envía, Shift+Enter agrega línea: sacamos el Enter antes de que lo vea el TextEdit.
         let id = egui::Id::unique("question");
@@ -295,7 +279,7 @@ impl App {
                 ui.painter().circle_filled(resp.rect.center(), 8.0, color);
                 if resp.on_hover_text("Respuesta lista — Click para ver").clicked() {
                     self.mode = Mode::Answer;
-                    win::place(self.shared.hwnd(), 420.0, 260.0, win::Pos::BottomCenter);
+                    win::place(shared().hwnd, 420.0, 260.0, win::Pos::BottomCenter);
                 }
             }
         });
@@ -339,6 +323,8 @@ impl App {
                 });
                 ui.label("URL MCP:");
                 ui.add(egui::TextEdit::singleline(&mut self.mcp_url).desired_width(f32::INFINITY));
+                ui.separator();
+                ui.add(egui::Slider::new(&mut self.opacity, 30..=100).suffix("%").text("Opacidad del overlay"));
             } else {
                 egui::ScrollArea::vertical().id_salt("plist").max_height(120.0).show(ui, |ui| {
                     for (i, p) in self.edit_prompts.iter().enumerate() {
@@ -368,7 +354,8 @@ impl App {
         });
         ui.separator();
         if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Guardar Todo y Cerrar")).clicked() {
-            for (name, v) in KEY_NAMES.iter().zip(&self.keys) {
+            for (p, v) in providers::PROVIDERS.iter().zip(&self.keys) {
+                let name = providers::key_name(p);
                 if config::secret(name) != v.trim() {
                     config::set_secret(name, v.trim());
                 }
@@ -376,6 +363,7 @@ impl App {
             config::set("MCP_ENABLED", json!(self.mcp_enabled));
             config::set("MCP_MODE", json!(self.mcp_mode));
             config::set("MCP_URL", json!(self.mcp_url.trim()));
+            config::set("OVERLAY_OPACITY", json!(self.opacity));
             config::set_prompts(self.edit_prompts.iter().map(|p| config::Prompt { title: p.title.trim().into(), text: p.text.trim().into() }).collect());
             self.hide();
         }
@@ -383,13 +371,16 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4] // la ventana es transparente: el fondo lo pone el panel (con alpha)
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.take_inbox(&ctx);
         // eframe hace set_visible(true) tras el primer frame aunque se pida with_visible(false):
         // re-ocultamos en el frame siguiente.
-        if self.mode == Mode::Hidden && win::is_visible(self.shared.hwnd()) {
-            win::hide(self.shared.hwnd());
+        if self.mode == Mode::Hidden && win::is_visible(shared().hwnd) {
+            win::hide(shared().hwnd);
             ctx.request_repaint();
         }
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -399,7 +390,10 @@ impl eframe::App for App {
         if self.mode != Mode::Settings && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.hide();
         }
-        egui::CentralPanel::default().show(ui, |ui| match self.mode {
+        let c = ui.visuals().panel_fill;
+        let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (self.opacity as u32 * 255 / 100) as u8);
+        let frame = egui::Frame::central_panel(ui.style()).fill(fill).corner_radius(10);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.mode {
             Mode::Hidden => {}
             Mode::Ask => self.ask_ui(ui),
             Mode::Pill => self.pill_ui(ui),
@@ -473,6 +467,7 @@ fn main() -> eframe::Result {
             .with_title("Moodle Desktop IA")
             .with_inner_size([400.0, 150.0])
             .with_decorations(false)
+            .with_transparent(true)
             .with_always_on_top()
             .with_taskbar(false)
             .with_resizable(false)

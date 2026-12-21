@@ -1,15 +1,15 @@
-import os
 import sys
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QCheckBox, QComboBox, QMessageBox, QTabWidget,
-    QListWidget, QTextEdit, QProgressBar, QApplication
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QCheckBox, QComboBox,
+    QMessageBox, QTabWidget, QListWidget, QTextEdit, QProgressBar, QApplication, QSlider
 )
-from PySide6.QtCore import QThread, QUrl
+from PySide6.QtCore import QThread, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from utils.config import config_manager
+from utils.config import config_manager, overlay_opacity
 from utils import autostart
 from core import updater
+
+API_KEYS = (("Google Gemini", "GEMINI_API_KEY"), ("Groq", "GROQ_API_KEY"), ("Nvidia", "NVIDIA_API_KEY"))
 
 class SettingsWindow(QWidget):
     def __init__(self):
@@ -20,56 +20,45 @@ class SettingsWindow(QWidget):
 
     def setup_ui(self):
         main_layout = QVBoxLayout(self)
-
         self.tabs = QTabWidget()
-        
-        # --- Pestaña 1: General (APIs y MCP) ---
-        self.tab_general = QWidget()
-        self.setup_general_tab()
-        self.tabs.addTab(self.tab_general, "General / APIs")
-        
-        # --- Pestaña 2: Prompts ---
-        self.tab_prompts = QWidget()
-        self.setup_prompts_tab()
-        self.tabs.addTab(self.tab_prompts, "Mis Prompts")
-
-        # --- Pestaña 3: Actualizaciones ---
-        self.tab_updates = QWidget()
-        self.setup_updates_tab()
-        self.tabs.addTab(self.tab_updates, "Actualizaciones")
-
+        for title, setup in (("General / APIs", self.setup_general_tab),
+                             ("Mis Prompts", self.setup_prompts_tab),
+                             ("Actualizaciones", self.setup_updates_tab)):
+            tab = QWidget()
+            setup(QVBoxLayout(tab))
+            self.tabs.addTab(tab, title)
         main_layout.addWidget(self.tabs)
 
         save_btn = QPushButton("Guardar Todo y Cerrar")
         save_btn.clicked.connect(self.save_all_settings)
         main_layout.addWidget(save_btn)
 
-    def setup_general_tab(self):
-        layout = QVBoxLayout(self.tab_general)
+    def setup_general_tab(self, layout):
+        self.key_edits = {}
+        for label, key in API_KEYS:
+            layout.addWidget(QLabel(f"{label} API Key:"))
+            edit = QLineEdit(config_manager.get(key, ""))
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+            layout.addWidget(edit)
+            self.key_edits[key] = edit
 
-        layout.addWidget(QLabel("Google Gemini API Key:"))
-        self.gemini_key = QLineEdit(config_manager.get("GEMINI_API_KEY", ""))
-        self.gemini_key.setEchoMode(QLineEdit.EchoMode.Password)
-        layout.addWidget(self.gemini_key)
-
-        layout.addWidget(QLabel("Groq API Key:"))
-        self.groq_key = QLineEdit(config_manager.get("GROQ_API_KEY", ""))
-        self.groq_key.setEchoMode(QLineEdit.EchoMode.Password)
-        layout.addWidget(self.groq_key)
-
-        layout.addWidget(QLabel("Nvidia API Key:"))
-        self.nvidia_key = QLineEdit(config_manager.get("NVIDIA_API_KEY", ""))
-        self.nvidia_key.setEchoMode(QLineEdit.EchoMode.Password)
-        layout.addWidget(self.nvidia_key)
-
-        if not os.environ.get("MOODLE_DESKTOP_PORTABLE") == "1":
+        if not config_manager.is_portable:
             layout.addWidget(QLabel("--- Sistema ---"))
             self.autostart_chk = QCheckBox("Iniciar automáticamente con Windows" if sys.platform == "win32" else "Iniciar automáticamente al iniciar sesión")
             self.autostart_chk.setChecked(autostart.is_in_startup())
             layout.addWidget(self.autostart_chk)
 
+        # ponytail: sin vista previa en vivo; se aplica en el próximo show_for_capture (el overlay está oculto mientras se configura).
+        self.opacity_label = QLabel()
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.opacity_slider.setRange(30, 100)
+        self.opacity_slider.valueChanged.connect(lambda v: self.opacity_label.setText(f"Opacidad del overlay: {v}%"))
+        self.opacity_slider.setValue(overlay_opacity())
+        self.opacity_label.setText(f"Opacidad del overlay: {self.opacity_slider.value()}%")
+        layout.addWidget(self.opacity_label)
+        layout.addWidget(self.opacity_slider)
+
         layout.addWidget(QLabel("--- Contexto MCP ---"))
-        
         self.mcp_enabled = QCheckBox("Activar MCP")
         self.mcp_enabled.setChecked(config_manager.get("MCP_ENABLED", False))
         layout.addWidget(self.mcp_enabled)
@@ -83,20 +72,15 @@ class SettingsWindow(QWidget):
         layout.addWidget(QLabel("URL MCP:"))
         self.mcp_url = QLineEdit(config_manager.get("MCP_URL", ""))
         layout.addWidget(self.mcp_url)
-
         layout.addStretch()
 
-    def setup_prompts_tab(self):
-        layout = QVBoxLayout(self.tab_prompts)
-
+    def setup_prompts_tab(self, layout):
         self.prompts_data = config_manager.get("CUSTOM_PROMPTS", []).copy()
 
-        # Lista de Prompts
         self.prompt_list = QListWidget()
         self.prompt_list.currentRowChanged.connect(self.on_prompt_selected)
         layout.addWidget(self.prompt_list)
-        
-        # Botones de lista
+
         list_btns_layout = QHBoxLayout()
         add_btn = QPushButton("Añadir Nuevo")
         add_btn.clicked.connect(self.add_new_prompt)
@@ -106,11 +90,10 @@ class SettingsWindow(QWidget):
         list_btns_layout.addWidget(del_btn)
         layout.addLayout(list_btns_layout)
 
-        # Edición del Prompt
         layout.addWidget(QLabel("Título:"))
         self.prompt_title = QLineEdit()
         layout.addWidget(self.prompt_title)
-        
+
         layout.addWidget(QLabel("Contenido del Prompt:"))
         self.prompt_text = QTextEdit()
         layout.addWidget(self.prompt_text)
@@ -127,7 +110,7 @@ class SettingsWindow(QWidget):
             self.prompt_list.addItem(p["title"])
 
     def on_prompt_selected(self, index):
-        if index >= 0 and index < len(self.prompts_data):
+        if 0 <= index < len(self.prompts_data):
             p = self.prompts_data[index]
             self.prompt_title.setText(p["title"])
             self.prompt_text.setText(p["text"])
@@ -157,32 +140,24 @@ class SettingsWindow(QWidget):
             self.prompt_list.setCurrentRow(row)
 
     def save_all_settings(self):
-        # Guardar Generales
-        config_manager.set("GEMINI_API_KEY", self.gemini_key.text().strip())
-        config_manager.set("GROQ_API_KEY", self.groq_key.text().strip())
-        config_manager.set("NVIDIA_API_KEY", self.nvidia_key.text().strip())
-        
-        if not os.environ.get("MOODLE_DESKTOP_PORTABLE") == "1":
+        for key, edit in self.key_edits.items():
+            config_manager.set(key, edit.text().strip())
+        if not config_manager.is_portable:
             autostart.set_startup(self.autostart_chk.isChecked())
-
+        config_manager.set("OVERLAY_OPACITY", self.opacity_slider.value())
         config_manager.set("MCP_ENABLED", self.mcp_enabled.isChecked())
         config_manager.set("MCP_MODE", self.mcp_mode.currentText())
         config_manager.set("MCP_URL", self.mcp_url.text().strip())
-        
-        # Guardar Prompts
         config_manager.set("CUSTOM_PROMPTS", self.prompts_data)
-        
+
         QMessageBox.information(self, "Guardado", "Configuración guardada correctamente.")
         self.close()
 
     # ---------------------- Actualizaciones ----------------------
 
-    def setup_updates_tab(self):
-        layout = QVBoxLayout(self.tab_updates)
-        self._pending_url = None
-        self._pending_html_url = None
-        self._upd_thread = None
-        self._upd_worker = None
+    def setup_updates_tab(self, layout):
+        self._pending_url = self._pending_html_url = None
+        self._upd_thread = self._upd_worker = None
 
         layout.addWidget(QLabel(f"Versión actual: {updater.CURRENT_VERSION}"))
 
@@ -203,13 +178,9 @@ class SettingsWindow(QWidget):
         self.upd_update_btn.clicked.connect(self.on_update_clicked)
         layout.addWidget(self.upd_update_btn)
 
-        if updater.is_portable():
-            note = ("Modo portable: se descargará el nuevo ejecutable y se "
-                    "reemplazará al reiniciarse la aplicación.")
-        else:
-            note = ("Se descargará el instalador y se ejecutará "
-                    "(puede pedir permisos de administrador de Windows).")
-        hint = QLabel(note)
+        hint = QLabel("Modo portable: se descargará el nuevo ejecutable y se reemplazará al reiniciarse la aplicación."
+                      if updater.is_portable() else
+                      "Se descargará el instalador y se ejecutará (puede pedir permisos de administrador de Windows).")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -228,9 +199,7 @@ class SettingsWindow(QWidget):
         worker.error.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
-        # Guardamos referencias para que el GC no destruya el hilo/worker.
-        self._upd_thread = thread
-        self._upd_worker = worker
+        self._upd_thread, self._upd_worker = thread, worker  # que el GC no los destruya
         return thread, worker
 
     def on_check_clicked(self):

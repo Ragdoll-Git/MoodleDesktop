@@ -26,7 +26,7 @@ pub fn is_portable() -> bool {
 
 fn defaults() -> Map<String, Value> {
     let Value::Object(m) = json!({
-        "MCP_ENABLED": false, "MCP_MODE": "local", "MCP_URL": "", "preferredProvider": "gemini"
+        "MCP_ENABLED": false, "MCP_MODE": "local", "MCP_URL": "", "preferredProvider": "gemini", "OVERLAY_OPACITY": 85
     }) else { unreachable!() };
     m
 }
@@ -47,19 +47,24 @@ impl Store {
         // ponytail: sin migración de claves viejas en config.json; la versión Python ya la hizo.
         let dir = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("MoodleDesktop");
         let _ = std::fs::create_dir_all(&dir);
-        match std::fs::read_to_string(dir.join("config.json")).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()) {
-            Some(m) => s.data.extend(m),
-            None if !dir.join("config.json").exists() => write(&dir.join("config.json"), &s.data),
-            None => {}
+        if let Some(m) = read::<Map<String, Value>, _>(&dir.join("config.json"), &s.data) {
+            s.data.extend(m);
         }
-        match std::fs::read_to_string(dir.join("prompts.json")).ok().and_then(|t| serde_json::from_str(&t).ok()) {
-            Some(p) => s.prompts = p,
-            None if !dir.join("prompts.json").exists() => write(&dir.join("prompts.json"), &s.prompts),
-            None => {}
+        if let Some(p) = read(&dir.join("prompts.json"), &s.prompts) {
+            s.prompts = p;
         }
         s.dir = Some(dir);
         s
     }
+}
+
+/// Lee un JSON; si el archivo no existe lo crea con `default`. Corrupto: None, sin pisarlo.
+fn read<T: serde::de::DeserializeOwned, D: Serialize>(path: &PathBuf, default: &D) -> Option<T> {
+    let v = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok());
+    if v.is_none() && !path.exists() {
+        write(path, default);
+    }
+    v
 }
 
 fn write<T: Serialize>(path: &PathBuf, v: &T) {
@@ -125,13 +130,11 @@ mod cred {
 
     const SERVICE: &str = "MoodleDesktop";
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
     /// Nombre de servicio anterior al rename FMoodle -> MoodleDesktop (commit a8a4c38).
     const LEGACY: &str = "FMoodle";
-    fn compound(svc: &str, user: &str) -> String {
-        format!("{user}@{svc}")
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
     }
 
     fn read(target: &str) -> Option<(String, String)> {
@@ -174,7 +177,7 @@ mod cred {
     fn get_in(svc: &str, user: &str) -> Option<String> {
         match read(svc) {
             Some((u, s)) if u == user => Some(s),
-            _ => read(&compound(svc, user)).map(|(_, s)| s),
+            _ => read(&format!("{user}@{svc}")).map(|(_, s)| s),
         }
     }
 
@@ -190,7 +193,7 @@ mod cred {
 
     pub fn set(user: &str, secret: &str) {
         if let Some((u, s)) = read(SERVICE) {
-            write(&compound(SERVICE, &u), &u, &s);
+            write(&format!("{u}@{SERVICE}"), &u, &s);
         }
         write(SERVICE, user, secret);
     }
@@ -200,7 +203,7 @@ mod cred {
     }
 
     fn delete_in(svc: &str, user: &str) {
-        for t in [svc.to_string(), compound(svc, user)] {
+        for t in [svc.to_string(), format!("{user}@{svc}")] {
             if read(&t).is_some_and(|(u, _)| u == user) {
                 unsafe { CredDeleteW(wide(&t).as_ptr(), CRED_TYPE_GENERIC, 0) };
             }
