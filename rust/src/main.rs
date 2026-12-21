@@ -2,13 +2,15 @@
 //! Moodle Desktop en Rust: tray + Alt+Shift+Z -> captura -> overlay -> IA con fallback.
 mod capture;
 mod config;
+mod hotkey;
 mod providers;
-mod win;
+mod system;
+#[cfg_attr(windows, path = "win.rs")]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+mod plat;
 
 use eframe::egui::{self, Color32, Key, RichText};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use global_hotkey::GlobalHotKeyManager;
 use serde_json::json;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,16 +24,24 @@ struct Shot {
     b64: Arc<OnceLock<String>>,
 }
 
+pub enum Pos {
+    BottomCenter,
+    BottomLeft,
+    Center,
+}
+
 #[derive(Default)]
 struct Inbox {
     shot: Option<Shot>,
     open_settings: bool,
     result: Option<Result<(String, String), String>>,
+    update_check: Option<Result<Option<(String, String)>, String>>,
+    update_installed: Option<Result<(), String>>,
+    capture_error: Option<String>,
 }
 
 /// Lo que comparten el hilo de UI, el hotkey, el tray y los hilos de trabajo (uno por proceso).
 struct Shared {
-    hwnd: isize,
     ctx: egui::Context,
     inbox: Mutex<Inbox>,
 }
@@ -42,25 +52,28 @@ fn shared() -> &'static Shared {
 
 impl Shared {
     fn on_hotkey(&'static self) {
-        if win::is_visible(self.hwnd) {
-            win::hide(self.hwnd);
+        if plat::is_visible() {
+            plat::hide();
             return;
         }
         std::thread::spawn(move || {
             let img = match capture::grab() {
                 Ok(i) => i,
-                Err(e) => return eprintln!("Error al capturar: {e}"),
+                Err(e) => {
+                    self.inbox.lock().unwrap().capture_error = Some(format!("No se pudo capturar la pantalla: {e}"));
+                    return plat::place(420.0, 260.0, Pos::BottomCenter);
+                }
             };
             let b64 = Arc::new(OnceLock::new());
             self.inbox.lock().unwrap().shot = Some(Shot { theme: capture::theme(&img), b64: b64.clone() });
-            win::place(self.hwnd, 400.0, 150.0, win::Pos::BottomCenter);
+            plat::place(400.0, 150.0, Pos::BottomCenter);
             self.ctx.request_repaint();
             let _ = b64.set(capture::b64(&capture::png(&img)));
         });
     }
     fn open_settings(&self) {
         self.inbox.lock().unwrap().open_settings = true;
-        win::place(self.hwnd, 460.0, 540.0, win::Pos::Center);
+        plat::place(460.0, 540.0, Pos::Center);
         self.ctx.request_repaint();
     }
 }
@@ -102,6 +115,11 @@ struct App {
     edit_prompts: Vec<config::Prompt>,
     sel_prompt: Option<usize>,
     tab: u8,
+    autostart: bool,
+    // actualizaciones
+    update_status: String,
+    update_url: Option<String>,
+    update_busy: bool,
 }
 
 thread_local! {
@@ -110,19 +128,9 @@ thread_local! {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let hwnd = match cc.window_handle()?.as_raw() {
-            RawWindowHandle::Win32(h) => h.hwnd.get(),
-            _ => return Err("se requiere Windows".into()),
-        };
-        let _ = SHARED.set(Shared { hwnd, ctx: cc.egui_ctx.clone(), inbox: Default::default() });
-
-        let hotkeys = GlobalHotKeyManager::new()?;
-        hotkeys.register(HotKey::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyZ))?;
-        GlobalHotKeyEvent::set_event_handler(Some(|e: GlobalHotKeyEvent| {
-            if e.state == HotKeyState::Pressed {
-                shared().on_hotkey();
-            }
-        }));
+        plat::init(cc)?;
+        let _ = SHARED.set(Shared { ctx: cc.egui_ctx.clone(), inbox: Default::default() });
+        let hotkeys = hotkey::start(|| shared().on_hotkey())?;
 
         let settings_item = MenuItem::new("Configuración", true, None);
         let quit_item = MenuItem::new("Salir", true, None);
@@ -143,19 +151,28 @@ impl App {
             .with_menu(Box::new(menu))
             .with_tooltip("Moodle Desktop IA")
             .with_icon(Icon::from_rgba(png.into_raw(), w, h)?)
-            .build()?;
-        TRAY.with(|t| *t.borrow_mut() = Some(tray));
+            .build();
+        match tray {
+            Ok(t) => TRAY.with(|c| *c.borrow_mut() = Some(t)),
+            // Linux sin bandeja (sin sesión D-Bus o sin host StatusNotifier): sigue andando el hotkey.
+            Err(e) => {
+                eprintln!("[WARN] Sin ícono en la bandeja ({e}). Configuración: --settings");
+                if std::env::args().all(|a| a != "--settings") && cfg!(target_os = "linux") {
+                    shared().open_settings(); // si no, no habría forma de llegar a Configuración
+                }
+            }
+        }
         if std::env::args().any(|a| a == "--settings") {
             shared().open_settings();
         }
 
         cc.egui_ctx.set_theme(egui::Theme::Dark);
-        Ok(App { _hotkeys: Some(hotkeys), ..Default::default() })
+        Ok(App { _hotkeys: hotkeys, ..Default::default() })
     }
 
     fn hide(&mut self) {
         self.mode = Mode::Hidden;
-        win::hide(shared().hwnd);
+        plat::hide();
     }
 
     fn take_inbox(&mut self, ctx: &egui::Context) {
@@ -183,9 +200,29 @@ impl App {
             self.sel_prompt = None;
             self.mode = Mode::Settings;
             self.opacity = opacity();
+            self.autostart = system::autostart_enabled();
         }
         if let Some(r) = inbox.result.take() {
             self.answer = Some(r);
+        }
+        if let Some(e) = inbox.capture_error.take() {
+            (self.answer, self.mode, self.opacity) = (Some(Err(e)), Mode::Answer, opacity());
+        }
+        if let Some(r) = inbox.update_check.take() {
+            self.update_busy = false;
+            (self.update_status, self.update_url) = match r {
+                Ok(Some((tag, url))) => (format!("Hay una versión nueva: {tag}"), Some(url)),
+                Ok(None) => ("Ya tenés la última versión.".into(), None),
+                Err(e) => (format!("No se pudo buscar: {e}"), None),
+            };
+        }
+        match inbox.update_installed.take() {
+            Some(Ok(())) => {
+                TRAY.with(|t| t.borrow_mut().take());
+                std::process::exit(0); // la versión nueva ya se está abriendo
+            }
+            Some(Err(e)) => (self.update_busy, self.update_status) = (false, format!("Error al actualizar: {e}")),
+            None => {}
         }
     }
 
@@ -202,7 +239,7 @@ impl App {
         let (b64, provider, mcp) = (shot.b64.clone(), self.provider.clone(), self.use_mcp);
         self.answer = None;
         self.mode = Mode::Pill;
-        win::place(shared().hwnd, 44.0, 44.0, win::Pos::BottomLeft);
+        plat::place(44.0, 44.0, Pos::BottomLeft);
         std::thread::spawn(move || {
             let r = providers::process_question(&q, Some(b64.wait()), &provider, mcp);
             shared().inbox.lock().unwrap().result = Some(r);
@@ -278,7 +315,7 @@ impl App {
                 ui.painter().circle_filled(resp.rect.center(), 8.0, color);
                 if resp.on_hover_text("Respuesta lista — Click para ver").clicked() {
                     self.mode = Mode::Answer;
-                    win::place(shared().hwnd, 420.0, 260.0, win::Pos::BottomCenter);
+                    plat::place(420.0, 260.0, Pos::BottomCenter);
                 }
             }
         });
@@ -301,6 +338,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, 0, "General / APIs");
             ui.selectable_value(&mut self.tab, 1, "Mis Prompts");
+            ui.selectable_value(&mut self.tab, 2, "Actualizaciones");
             ui.label(format!("v{}", env!("CARGO_PKG_VERSION")));
             self.header_close(ui);
         });
@@ -324,6 +362,12 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.mcp_url).desired_width(f32::INFINITY));
                 ui.separator();
                 ui.add(egui::Slider::new(&mut self.opacity, 30..=100).suffix("%").text("Opacidad del overlay"));
+                if !config::is_portable() {
+                    let label = if cfg!(windows) { "Iniciar automáticamente con Windows" } else { "Iniciar automáticamente al iniciar sesión" };
+                    ui.checkbox(&mut self.autostart, label);
+                }
+            } else if self.tab == 2 {
+                self.updates_ui(ui);
             } else {
                 egui::ScrollArea::vertical().id_salt("plist").max_height(120.0).show(ui, |ui| {
                     for (i, p) in self.edit_prompts.iter().enumerate() {
@@ -364,8 +408,39 @@ impl App {
             config::set("MCP_URL", json!(self.mcp_url.trim()));
             config::set("OVERLAY_OPACITY", json!(self.opacity));
             config::set_prompts(self.edit_prompts.iter().map(|p| config::Prompt { title: p.title.trim().into(), text: p.text.trim().into() }).collect());
+            if !config::is_portable() && self.autostart != system::autostart_enabled() {
+                system::set_autostart(self.autostart);
+            }
             self.hide();
         }
+    }
+}
+
+impl App {
+    fn updates_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("Versión actual: {}", env!("CARGO_PKG_VERSION")));
+        ui.add_enabled_ui(!self.update_busy, |ui| {
+            if ui.button("Buscar actualizaciones").clicked() {
+                (self.update_busy, self.update_status, self.update_url) = (true, "Buscando...".into(), None);
+                std::thread::spawn(|| {
+                    shared().inbox.lock().unwrap().update_check = Some(system::check());
+                    shared().ctx.request_repaint();
+                });
+            }
+            if let Some(url) = self.update_url.clone() {
+                if ui.button("Descargar e instalar").clicked() {
+                    (self.update_busy, self.update_status) = (true, "Descargando...".into());
+                    std::thread::spawn(move || {
+                        shared().inbox.lock().unwrap().update_installed = Some(system::install(&url));
+                        shared().ctx.request_repaint();
+                    });
+                }
+            }
+        });
+        if self.update_busy {
+            ui.spinner();
+        }
+        ui.label(&self.update_status);
     }
 }
 
@@ -378,8 +453,8 @@ impl eframe::App for App {
         self.take_inbox(&ctx);
         // eframe hace set_visible(true) tras el primer frame aunque se pida with_visible(false):
         // re-ocultamos en el frame siguiente.
-        if self.mode == Mode::Hidden && win::is_visible(shared().hwnd) {
-            win::hide(shared().hwnd);
+        if self.mode == Mode::Hidden && plat::is_visible() {
+            plat::hide();
             ctx.request_repaint();
         }
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -403,6 +478,7 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    system::after_start();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--portable") {
         unsafe { std::env::set_var("MOODLE_DESKTOP_PORTABLE", "1") }; // un solo hilo todavía
