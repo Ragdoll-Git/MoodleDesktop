@@ -52,9 +52,9 @@ Los `.exe` no se versionan: los compila GitHub Actions (`.github/workflows/relea
    ```
 3. El workflow corre los tests, compila portable, instalador y extensión, y publica el Release. Al quedar como *latest*, el auto-updater se lo ofrece a todos los usuarios.
 
-## 4. Versión Rust (experimental)
+## 4. Versión Rust
 
-`rust/` es un port con tray, Alt+Shift+Z, overlay translúcido con el mismo slider de opacidad, proveedores con fallback, MCP y Configuración. Comparte configuración y claves con la versión Python. Requiere [Rust](https://rustup.rs) estable.
+La app ya fue portada a Rust: `rust/` tiene tray, Alt+Shift+Z, overlay translúcido con el mismo slider de opacidad, proveedores con fallback, MCP y Configuración. Comparte configuración y claves con la versión Python. Requiere [Rust](https://rustup.rs) estable.
 
 ```powershell
 cd rust
@@ -65,7 +65,7 @@ cargo build --release
 cargo test --release
 ```
 
-Todavía no tiene auto-updater, autoinicio ni soporte de Linux, y no se publica en los Releases.
+Todavía le faltan el auto-updater, el autoinicio y Linux; mientras tanto, los Releases siguen publicando la versión Python.
 
 ## 5. Linux (pruebas)
 

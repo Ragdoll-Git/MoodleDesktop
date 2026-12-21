@@ -12,7 +12,6 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::json;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -56,7 +55,7 @@ impl Shared {
             self.inbox.lock().unwrap().shot = Some(Shot { theme: capture::theme(&img), b64: b64.clone() });
             win::place(self.hwnd, 400.0, 150.0, win::Pos::BottomCenter);
             self.ctx.request_repaint();
-            let _ = b64.set(capture::b64(&capture::png(&img, false)));
+            let _ = b64.set(capture::b64(&capture::png(&img)));
         });
     }
     fn open_settings(&self) {
@@ -403,62 +402,8 @@ impl eframe::App for App {
     }
 }
 
-/// `--bench N`: ruta caliente sin red (captura -> PNG -> base64 -> tema), medianas en JSON.
-fn bench(runs: usize, file: Option<&String>) {
-    let fixed = file.map(|f| image::open(f).expect("imagen").into_rgb8());
-    win::dpi_aware();
-    let med = |mut v: Vec<f64>| {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        (v[v.len() / 2] + v[(v.len() - 1) / 2]) / 2.0
-    };
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
-    let mut s: [Vec<f64>; 6] = Default::default();
-    let (mut dims, mut bytes, mut bytes_fast, mut theme, mut theme_dec) = ((0, 0), 0, 0, "", "");
-    for i in 0..runs + 2 {
-        let t = Instant::now();
-        let img = fixed.clone().unwrap_or_else(|| capture::grab().expect("captura"));
-        let capture_ms = ms(t);
-        let t = Instant::now();
-        let png = capture::png(&img, false);
-        let png_ms = ms(t);
-        let t = Instant::now();
-        let b64 = capture::b64(&png);
-        let b64_ms = ms(t);
-        let t = Instant::now();
-        theme = capture::theme(&img);
-        let theme_ms = ms(t);
-        // Lo que hace overlay.py: decodificar el base64+PNG para calcular el tema.
-        let t = Instant::now();
-        use base64::Engine;
-        let raw = base64::engine::general_purpose::STANDARD.decode(&b64).unwrap();
-        theme_dec = capture::theme(&image::load_from_memory(&raw).unwrap().into_rgb8());
-        let theme_decode_ms = ms(t);
-        let t = Instant::now();
-        bytes_fast = capture::png(&img, true).len();
-        let png_fast_ms = ms(t);
-        if i >= 2 {
-            for (v, x) in s.iter_mut().zip([capture_ms, png_ms, b64_ms, theme_ms, theme_decode_ms, png_fast_ms]) {
-                v.push(x);
-            }
-        }
-        dims = img.dimensions();
-        bytes = png.len();
-    }
-    let [c, p, b, th, td, pf] = s.map(med);
-    println!(
-        "{}",
-        json!({"impl": "rust", "width": dims.0, "height": dims.1, "png_bytes": bytes, "png_fast_bytes": bytes_fast,
-               "theme": theme, "theme_from_decode": theme_dec, "capture_ms": c, "png_ms": p, "png_fast_ms": pf, "b64_ms": b,
-               "theme_ms": th, "theme_decode_ms": td, "total_ms": c + p + b + td, "visible_after_ms": c + th})
-    );
-}
-
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(i) = args.iter().position(|a| a == "--bench") {
-        bench(args.get(i + 1).and_then(|n| n.parse().ok()).unwrap_or(20), args.get(i + 2));
-        return Ok(());
-    }
     if args.iter().any(|a| a == "--portable") {
         unsafe { std::env::set_var("MOODLE_DESKTOP_PORTABLE", "1") }; // un solo hilo todavía
     }
