@@ -1,0 +1,32 @@
+[package]
+name = "moodle_desktop"
+version = "3.9.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+# eframe sin default-features pierde el portapapeles (Ctrl+C/V): se reactiva acá.
+egui-winit = { version = "0.38", default-features = false, features = ["clipboard"] }
+xcap = "0.10"
+tray-icon = "0.28"
+global-hotkey = "0.11"
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+sha2 = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+raw-window-handle = "0.6"
+# Backend zlib-rs para el PNG (miniz_oxide, el default, es ~1.7x más lento que el zlib de PIL).
+flate2 = { version = "1.1", features = ["zlib-rs"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
