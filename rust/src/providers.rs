@@ -251,10 +251,12 @@ fn detect_verified(p: &str, key: &str) -> R<ModelInfo> {
                 let (p, key, m) = (p.to_string(), key.to_string(), m.clone());
                 thread::spawn(move || probe(&p, &key, &m))
             }).collect();
-            let (mut text_only, mut uncertain) = (None, false);
+            let (mut text_only, mut uncertain) = (None, None);
             for (model, h) in cands.iter().zip(handles) {
                 let (text_ok, vision_ok) = h.join().unwrap_or((false, Some(false)));
-                uncertain |= text_ok && vision_ok.is_none();
+                if text_ok && vision_ok.is_none() && uncertain.is_none() {
+                    uncertain = Some(model.clone());
+                }
                 if vision_ok == Some(true) {
                     return Ok(info(p, model, true, true));
                 }
@@ -262,10 +264,14 @@ fn detect_verified(p: &str, key: &str) -> R<ModelInfo> {
                     text_only = Some(model.clone());
                 }
             }
+            if let Some(m) = uncertain {
+                // La prueba de imagen dio error (p. ej. caída del proveedor): se usa igual, sin
+                // verificar (no va a disco; reintento en 1 h). Si de verdad no ve imágenes, la
+                // consulta falla con el error real y sigue el fallback.
+                return Ok(info(p, &m, true, false));
+            }
             if let Some(m) = text_only {
-                // Con alguna prueba de imagen en error, "solo texto" no está confirmado:
-                // no se guarda una semana y se reintenta en 1 h.
-                return Ok(info(p, &m, false, !uncertain));
+                return Ok(info(p, &m, false, true));
             }
         }
         Ok(_) => {}

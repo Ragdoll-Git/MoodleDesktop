@@ -365,4 +365,4 @@ def test_error_en_prueba_de_imagen_no_fija_solo_texto(monkeypatch):
         ("vl", False): "OK", ("vl", True): Exception("temporarily unavailable")}))
     assert providers._probe_model("nvidia", "K", "vl") == (True, None)
     info = providers._detect_verified("nvidia", "K")
-    assert info["model"] == "vl" and not info["multimodal"] and info["verified"] is False
+    assert info["model"] == "vl" and info["multimodal"] and info["verified"] is False

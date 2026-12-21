@@ -241,7 +241,7 @@ def _detect_verified(provider, api_key):
             pool = ThreadPoolExecutor(max_workers=len(cands))
             try:
                 futures = [pool.submit(_probe_model, provider, api_key, m) for m in cands]
-                text_only, uncertain = None, False
+                text_only, uncertain = None, None
                 for model, fut in zip(cands, futures):
                     text_ok, vision_ok = fut.result()
                     if vision_ok:
@@ -249,12 +249,17 @@ def _detect_verified(provider, api_key):
                                 "multimodal": True, "verified": True}
                     if text_ok and text_only is None:
                         text_only = model
-                    uncertain |= text_ok and vision_ok is None
+                    if text_ok and vision_ok is None and uncertain is None:
+                        uncertain = model
+                if uncertain:
+                    # La prueba de imagen dio error (p. ej. caída del proveedor): lo usamos igual,
+                    # sin verificar (no se guarda en disco; se reintenta en 1 h). Si de verdad no
+                    # ve imágenes, la consulta falla con el error real y sigue el fallback.
+                    return {"model": uncertain, "name": f"{labels[provider]} ({uncertain})",
+                            "multimodal": True, "verified": False}
                 if text_only:
-                    # Si alguna prueba de imagen dio error, "solo texto" no está confirmado:
-                    # no se guarda una semana y se vuelve a probar en 1 h.
                     return {"model": text_only, "name": f"{labels[provider]} ({text_only})",
-                            "multimodal": False, "verified": not uncertain}
+                            "multimodal": False, "verified": True}
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
     except Exception as exc:
