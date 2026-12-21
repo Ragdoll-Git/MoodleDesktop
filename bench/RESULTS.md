@@ -1,7 +1,6 @@
 # Moodle Desktop: Python (PySide6) vs Rust (egui) — benchmark
 
-Máquina: Windows 11, 16 hilos, GPU NVIDIA, monitor 1920×1080. Medianas.
-Todas las corridas en modo portable (`MOODLE_DESKTOP_PORTABLE=1`): no tocan `%APPDATA%` ni el Credential Manager.
+Windows 11, 16 hilos, GPU NVIDIA, monitor 1920×1080. Medianas, todo en modo portable (`MOODLE_DESKTOP_PORTABLE=1`).
 
 ## Resultado
 
@@ -20,51 +19,14 @@ Todas las corridas en modo portable (`MOODLE_DESKTOP_PORTABLE=1`): no tocan `%AP
 | Captura de pantalla (mss vs xcap, ambos GDI) | ~22 ms | ~20 ms | empate |
 | Latencia de la IA (red + modelo) | segundos | segundos | sin cambio |
 
-### Lectura honesta
+## Veredicto
 
-- **Lo que nota el usuario mejora.** El overlay aparece en ~30 ms en vez de 80–250 ms, la app arranca en 0,2 s y el .exe pesa 10 MB.
-  La latencia de Python crece con la complejidad de la pantalla, porque codifica el PNG *antes* de mostrar; la de Rust casi no cambia.
-  La medí con un observador en otro proceso que graba los píxeles de la ventana hasta que muestran la pantalla final.
-  Rust muestra el frame anterior unos 3–6 ms antes de repintar, y eso ya está incluido en la cifra.
-  Pero cada consulta tarda **segundos** en la API de la IA, y eso no cambia.
-  La espera dominante sigue siendo la misma.
-- **La mayor parte de esa ventaja es diseño, no lenguaje.** Rust muestra el overlay apenas captura y codifica el PNG en segundo plano mientras el usuario escribe.
-  Además calcula el tema desde los píxeles que ya tiene, en 0,7 ms, en vez de re-decodificar el PNG.
-  Si hiciera lo mismo que Python, rondaría los 67 ms, contra 66–108 ms de Python.
-  **La versión Python podría adoptar las dos ideas** y bajar mucho su latencia sin reescribirse.
-- **Rust no gana en memoria privada.** Los ~60 MB los pone casi todos el driver OpenGL de NVIDIA (`nvoglv64.dll`), que egui/glow carga al crear la ventana.
-  Qt usa D3D y sale más barato. El backend wgpu (D3D12) fue mucho peor: 405 MB privados y 729 ms de arranque, así que lo descarté.
-- **PNG:** con el backend por defecto (`miniz_oxide`), Rust era *más lento* que PIL: 108 ms contra 64 ms.
-  Con `flate2/zlib-rs` (una línea en `Cargo.toml`) pasa a 36 ms, con el mismo tamaño de salida (799 KB contra 803 KB).
+- **Rust es mejor en lo que se nota:** el overlay aparece en ~30 ms (contra 80–250 ms), arranca en 0,2 s y pesa 10 MB. Las respuestas no llegan antes: dependen de la IA, que tarda segundos.
+- **Gran parte de la ventaja es diseño:** Rust muestra el overlay apenas captura y codifica el PNG en segundo plano, y calcula el tema con los píxeles que ya tiene. Haciendo lo mismo que Python rondaría los 67 ms; Python podría adoptar las dos ideas sin reescribirse.
+- **En memoria privada gana Python:** casi todos los ~60 MB de Rust son del driver OpenGL de NVIDIA. El backend wgpu (D3D12) fue peor (405 MB, 729 ms de arranque) y se descartó.
+- **PNG:** con `miniz_oxide` Rust era más lento que PIL (108 contra 64 ms); con `flate2/zlib-rs` baja a 36 ms con el mismo tamaño de salida.
 
-**Conclusión:** sí, la versión Rust es mejor en arranque, tamaño y latencia del overlay, y empata o pierde por poco en RAM.
-Para el usuario, la diferencia práctica es "la app abre al instante y pesa 10 MB".
-Las respuestas no llegan más rápido, porque dependen de la IA.
-
-## Hallazgos colaterales
-
-- **`PC/Releases/FMoodle_Portable.exe` está roto y desactualizado.** Al abrirlo muestra *"module 'main' has no attribute 'run'"* y nunca llega al tray. **Corregido:** la carpeta se quitó del repo; los ejecutables se publican en GitHub Releases.
-  Es un build viejo, de la época "FMoodle". El código actual compila bien con `build.py`, y para medir usé `PC/dist/` recién compilado.
-- **Python puede mostrar la API key de Gemini.** `requests.raise_for_status()` incluye la URL con `?key=...` en el mensaje de la excepción. **Corregido:** la key ahora va en el header `x-goog-api-key` (test `test_gemini_key_no_va_en_la_url`).
-  Ese mensaje termina en `logging.warning` y, si la heurística de respaldo también falla, en el error que se muestra en el overlay.
-  El port en Rust no pone la URL en los errores.
-
-## Qué incluye el port en Rust (`rust/`)
-
-Tiene paridad en la ruta de uso en Windows:
-- tray con Configuración y Salir, y hotkey global Alt+Shift+Z
-- captura del monitor primario y overlay (prompts, proveedor, MCP, Enter/Shift+Enter, Esc), pill de carga y respuesta
-- proveedores Gemini, Groq y Nvidia con verificación texto+imagen en paralelo, caché de una semana en memoria y disco, refresco en segundo plano, reintento ante modelo retirado y fallback sticky
-- MCP
-- configuración en Configuración → General/APIs y Mis Prompts
-- modo portable, solo en RAM
-
-Usa los **mismos archivos** (`%APPDATA%\MoodleDesktop\config.json`, `prompts.json`), incluido `MODEL_CACHE` con el mismo fingerprint.
-Las API keys van en el Credential Manager con **el mismo esquema que `keyring` de Python**: probé que cada versión lee lo que escribe la otra, con caracteres no ASCII incluidos.
-Las dos versiones son intercambiables.
-
-**Quedó afuera**, porque no hace falta para comparar: el auto-updater, el autoinicio con Windows, Linux/Wayland (ScreenCast, evdev), la migración de claves viejas de `config.json` y la extensión de Chrome.
-Diferencias visuales: el overlay no es translúcido ni tiene bordes redondeados, y Configuración se muestra en la misma ventana sin marco.
+El port en Rust usa los mismos archivos de configuración (`%APPDATA%\MoodleDesktop\config.json`, `prompts.json`, `MODEL_CACHE`) y el mismo esquema de claves en el Credential Manager que `keyring`, así que las dos versiones son intercambiables.
 
 ## Cómo reproducir
 

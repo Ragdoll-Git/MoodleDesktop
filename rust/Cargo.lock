@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "moodle_desktop"
-version = "3.9.1"
+version = "3.10.0"
 dependencies = [
  "base64",
  "eframe",

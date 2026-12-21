@@ -5,8 +5,7 @@ import threading
 _ON_WAYLAND = sys.platform == 'linux' and os.environ.get('XDG_SESSION_TYPE') == 'wayland'
 
 if _ON_WAYLAND:
-    # Use XWayland for Qt so windows can be freely positioned.
-    # evdev handles hotkeys from /dev/input so they still work on all Wayland apps.
+    # Qt por XWayland para poder posicionar ventanas; los atajos se leen con evdev desde /dev/input.
     os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
     import evdev
     from evdev import ecodes
@@ -14,7 +13,7 @@ else:
     from pynput import keyboard
 
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
-from PySide6.QtGui import QIcon, QAction
+from PySide6.QtGui import QIcon
 from PySide6.QtCore import QObject, Signal
 
 from ui.overlay import OverlayWindow
@@ -41,15 +40,10 @@ class MainController(QObject):
         self.start_hotkey_listener()
 
     def setup_silent_capture(self):
-        """Open a silent ScreenCast session on Wayland (no flash, no sound)."""
-        if not _ON_WAYLAND:
-            return
-
-        def on_token(token):
-            config_manager.set("SCREENCAST_RESTORE_TOKEN", token)
-
-        token = config_manager.get("SCREENCAST_RESTORE_TOKEN")
-        init_screencast(restore_token=token, on_token=on_token)
+        """Sesión ScreenCast silenciosa en Wayland (sin flash ni sonido)."""
+        if _ON_WAYLAND:
+            init_screencast(restore_token=config_manager.get("SCREENCAST_RESTORE_TOKEN"),
+                            on_token=lambda t: config_manager.set("SCREENCAST_RESTORE_TOKEN", t))
 
     def setup_tray(self):
         icon = QIcon(get_resource_path("images/icon16.png"))
@@ -59,19 +53,11 @@ class MainController(QObject):
         self.tray = QSystemTrayIcon(icon, self.app)
         self.tray.setToolTip("Moodle Desktop IA")
 
-        menu = QMenu()
-
-        config_action = QAction("Configuración", self.app)
-        config_action.triggered.connect(self.show_settings)
-        menu.addAction(config_action)
-
-        menu.addSeparator()
-
-        quit_action = QAction("Salir", self.app)
-        quit_action.triggered.connect(self.quit_app)
-        menu.addAction(quit_action)
-
-        self.tray.setContextMenu(menu)
+        self.menu = QMenu()
+        self.menu.addAction("Configuración", self.show_settings)
+        self.menu.addSeparator()
+        self.menu.addAction("Salir", self.quit_app)
+        self.tray.setContextMenu(self.menu)
         self.tray.show()
 
     def show_settings(self):
@@ -86,20 +72,15 @@ class MainController(QObject):
             return
 
         try:
-            b64_img = capture_screen_base64()
-            self.trigger_capture_signal.emit(b64_img)
+            self.trigger_capture_signal.emit(capture_screen_base64())
         except Exception as e:
             print(f"Error al capturar: {e}")
 
     def start_hotkey_listener(self):
-        if _ON_WAYLAND:
-            self._start_evdev_listener()
-        else:
-            self._start_pynput_listener()
+        (self._start_evdev_listener if _ON_WAYLAND else self._start_pynput_listener)()
 
     def _start_evdev_listener(self):
-        # Read directly from /dev/input — works on Wayland regardless of focus.
-        # Requires the user to be in the 'input' group.
+        # Lee /dev/input directamente: anda en Wayland sin importar el foco (requiere el grupo 'input').
         ALT_KEYS = {ecodes.KEY_LEFTALT, ecodes.KEY_RIGHTALT}
         SHIFT_KEYS = {ecodes.KEY_LEFTSHIFT, ecodes.KEY_RIGHTSHIFT}
         TARGET_KEY = ecodes.KEY_Z
@@ -132,27 +113,17 @@ class MainController(QObject):
                 caps = dev.capabilities()
                 if ecodes.EV_KEY in caps and ecodes.KEY_Z in caps[ecodes.EV_KEY]:
                     self._evdev_devices.append(dev)
-                    t = threading.Thread(target=read_device, args=(dev,), daemon=True)
-                    t.start()
+                    threading.Thread(target=read_device, args=(dev,), daemon=True).start()
             except (PermissionError, OSError):
                 pass
 
         print(f"evdev listener activo en {len(self._evdev_devices)} dispositivo(s)")
 
     def _start_pynput_listener(self):
-        combination = '<alt>+<shift>+z'
-
-        self.hotkey = keyboard.HotKey(
-            keyboard.HotKey.parse(combination),
-            self.on_activate_hotkey)
-
-        def on_press(k):
-            self.hotkey.press(self.listener.canonical(k))
-
-        def on_release(k):
-            self.hotkey.release(self.listener.canonical(k))
-
-        self.listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+        self.hotkey = keyboard.HotKey(keyboard.HotKey.parse('<alt>+<shift>+z'), self.on_activate_hotkey)
+        self.listener = keyboard.Listener(
+            on_press=lambda k: self.hotkey.press(self.listener.canonical(k)),
+            on_release=lambda k: self.hotkey.release(self.listener.canonical(k)))
         self.listener.start()
 
     def quit_app(self):
@@ -173,5 +144,4 @@ class MainController(QObject):
 
 
 if __name__ == "__main__":
-    controller = MainController()
-    controller.run()
+    MainController().run()

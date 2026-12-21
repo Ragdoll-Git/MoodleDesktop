@@ -51,7 +51,8 @@ fn has_any(s: &str, hints: &[&str]) -> bool {
 fn label(p: &str) -> &'static str {
     match p { "gemini" => "Gemini", "groq" => "Groq", _ => "Nvidia" }
 }
-fn key_name(p: &str) -> &'static str {
+/// Nombres en el Credential Manager, compartidos con Python.
+pub fn key_name(p: &str) -> &'static str {
     match p { "gemini" => "GEMINI_API_KEY", "groq" => "GROQ_API_KEY", _ => "NVIDIA_API_KEY" }
 }
 fn chat_url(p: &str) -> &'static str {
@@ -65,18 +66,13 @@ fn info(p: &str, model: &str, multimodal: bool, verified: bool) -> ModelInfo {
 
 /// GET/POST JSON. Devuelve (status, cuerpo). Nunca pone la URL en el error (lleva la key de Gemini).
 fn http(url: &str, bearer: Option<&str>, body: Option<&Value>, timeout: u64) -> R<(u16, Value)> {
-    let t = Some(Duration::from_secs(timeout));
+    fn prep<B>(r: ureq::RequestBuilder<B>, bearer: Option<&str>, timeout: u64) -> ureq::RequestBuilder<B> {
+        let r = r.config().timeout_global(Some(Duration::from_secs(timeout))).build().header("Accept", "application/json");
+        match bearer { Some(k) => r.header("Authorization", format!("Bearer {k}")), None => r }
+    }
     let mut resp = match body {
-        Some(b) => {
-            let mut req = AGENT.post(url).config().timeout_global(t).build().header("Accept", "application/json");
-            if let Some(k) = bearer { req = req.header("Authorization", format!("Bearer {k}")); }
-            req.send_json(b)
-        }
-        None => {
-            let mut req = AGENT.get(url).config().timeout_global(t).build().header("Accept", "application/json");
-            if let Some(k) = bearer { req = req.header("Authorization", format!("Bearer {k}")); }
-            req.call()
-        }
+        Some(b) => prep(AGENT.post(url), bearer, timeout).send_json(b),
+        None => prep(AGENT.get(url), bearer, timeout).call(),
     }
     .map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
@@ -436,5 +432,7 @@ mod tests {
         // hashlib.sha256(b"abc").hexdigest()[:12]
         assert_eq!(fingerprint("abc"), "ba7816bf8f01");
         assert!(has_any("Model NOT FOUND", MODEL_ERROR_HINTS));
+        assert_eq!(key_name("nvidia"), "NVIDIA_API_KEY");
+        assert_eq!(info("groq", "m", true, true).name, "Groq (m)");
     }
 }

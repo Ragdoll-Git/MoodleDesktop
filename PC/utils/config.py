@@ -5,11 +5,8 @@ import keyring
 
 def get_resource_path(relative_path):
     """Resuelve la ruta a un recurso empaquetado (PyInstaller) o en desarrollo."""
-    if getattr(sys, 'frozen', False):
-        base_path = sys._MEIPASS
-    else:
-        base_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base_path, relative_path)
+    base = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, relative_path)
 
 CONFIG_FILE = "config.json"
 PROMPTS_FILE = "prompts.json"
@@ -20,7 +17,8 @@ DEFAULT_CONFIG = {
     "MCP_ENABLED": False,
     "MCP_MODE": "local",
     "MCP_URL": "",
-    "preferredProvider": "gemini"
+    "preferredProvider": "gemini",
+    "OVERLAY_OPACITY": 85,  # % (30-100), compartido con la versión Rust
 }
 
 DEFAULT_PROMPTS = [
@@ -33,7 +31,6 @@ DEFAULT_PROMPTS = [
 class ConfigManager:
     def __init__(self, config_path=CONFIG_FILE, prompts_path=PROMPTS_FILE):
         self.is_portable = os.environ.get("MOODLE_DESKTOP_PORTABLE") == "1"
-        
         if not self.is_portable:
             if sys.platform == "win32":
                 appdata_dir = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
@@ -48,8 +45,9 @@ class ConfigManager:
             self.prompts_path = prompts_path
 
         self.portable_secrets = {}
-        self.config = self.load()
-        self.prompts = self.load_prompts()
+        data = self._load(self.config_path, DEFAULT_CONFIG)
+        self.config = {**DEFAULT_CONFIG, **(data if isinstance(data, dict) else {})}
+        self.prompts = self._load(self.prompts_path, DEFAULT_PROMPTS)
         if not self.is_portable:
             self._migrate_old_keys()
 
@@ -73,59 +71,33 @@ class ConfigManager:
         if migrated:
             self.save_config()
 
-    def load(self):
+    def _load(self, path, default):
         if self.is_portable:
-            return DEFAULT_CONFIG.copy()
-
-        if not os.path.exists(self.config_path):
-            self.save(DEFAULT_CONFIG)
-            return DEFAULT_CONFIG.copy()
-        
+            return default.copy()
+        if not os.path.exists(path):
+            self._write(path, default)
+            return default.copy()
         try:
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                merged = DEFAULT_CONFIG.copy()
-                merged.update(data)
-                return merged
-        except Exception:
-            return DEFAULT_CONFIG.copy()
-
-    def load_prompts(self):
-        if self.is_portable:
-            return DEFAULT_PROMPTS.copy()
-
-        if not os.path.exists(self.prompts_path):
-            self.save_prompts(DEFAULT_PROMPTS)
-            return DEFAULT_PROMPTS.copy()
-        try:
-            with open(self.prompts_path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
-            return DEFAULT_PROMPTS.copy()
+            return default.copy()
 
-    def save(self, data=None):
-        if data is not None:
-            self.config = data
-        self.save_config()
-
-    def save_config(self):
+    def _write(self, path, data):
         if self.is_portable:
             return
         try:
-            with open(self.config_path, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, indent=4, ensure_ascii=False)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
         except PermissionError:
-            print(f"[WARN] No se pudo guardar config en: {self.config_path}")
+            print(f"[WARN] No se pudo guardar en: {path}")
+
+    def save_config(self):
+        self._write(self.config_path, self.config)
 
     def save_prompts(self, prompts):
         self.prompts = prompts
-        if self.is_portable:
-            return
-        try:
-            with open(self.prompts_path, "w", encoding="utf-8") as f:
-                json.dump(self.prompts, f, indent=4, ensure_ascii=False)
-        except PermissionError:
-            print(f"[WARN] No se pudo guardar prompts en: {self.prompts_path}")
+        self._write(self.prompts_path, prompts)
 
     def get(self, key, default=None):
         if key.endswith("_API_KEY"):
@@ -165,3 +137,11 @@ class ConfigManager:
             self.save_config()
 
 config_manager = ConfigManager()
+
+
+def overlay_opacity():
+    """OVERLAY_OPACITY como entero 30-100 (la config la comparte con Rust: puede venir cualquier cosa)."""
+    try:
+        return max(30, min(100, int(config_manager.get("OVERLAY_OPACITY", 85))))
+    except (TypeError, ValueError):
+        return 85

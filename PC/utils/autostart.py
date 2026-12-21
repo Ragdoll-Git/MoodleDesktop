@@ -4,18 +4,18 @@ import sys
 APP_NAME = "MoodleDesktop"
 
 def get_executable_path():
-    # Si estamos compilados con PyInstaller, sys.executable es el .exe
+    """El .exe compilado, o `python main.py` en desarrollo."""
     if getattr(sys, 'frozen', False):
         return sys.executable
-    # Si estamos en python crudo, es la llamada a python con main.py
     return f'"{sys.executable}" "{os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "main.py"))}"'
 
 if sys.platform == "win32":
     import winreg
+    _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
     def is_in_startup():
         try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_READ)
             value, _ = winreg.QueryValueEx(key, APP_NAME)
             winreg.CloseKey(key)
             return value == get_executable_path()
@@ -24,7 +24,7 @@ if sys.platform == "win32":
 
     def set_startup(enable: bool):
         try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
             if enable:
                 winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, get_executable_path())
             else:
