@@ -12,15 +12,16 @@ Si solo quieres usar el programa, descárgalo desde [GitHub Releases](https://gi
 Ideal para tu computadora personal de uso diario.
 1. Ejecuta `MoodleDesktop_Installer.exe`.
 2. Sigue el asistente de instalación clásico (Siguiente > Instalar).
-3. Una vez instalado, ábrelo. Ve a la pestaña **Ajustes** (ícono del engranaje).
-4. Introduce tus API Keys (se guardarán en el *Administrador de Credenciales de Windows*, jamás en texto plano).
-5. (Opcional) Activa "Iniciar con Windows" para que el asistente esté siempre activo al encender tu PC.
+3. Una vez instalado, ábrelo: queda en la bandeja del sistema (junto al reloj). Haz clic derecho en su ícono y elige **Configuración**.
+4. En la pestaña **General / APIs**, introduce tus API Keys (se guardarán en el *Administrador de Credenciales de Windows*, jamás en texto plano). Si ya usabas la versión anterior (FMoodle), tus claves se recuperan solas.
+5. (Opcional) Activa "Iniciar automáticamente con Windows" para que el asistente esté siempre activo al encender tu PC.
+6. Usa **Alt+Shift+Z** sobre cualquier pantalla para abrir el asistente. Las actualizaciones se instalan desde la pestaña **Actualizaciones**.
 
 ### Opción B: Modo Portable (`MoodleDesktop_Portable.exe`)
 Ideal para computadoras de terceros, bibliotecas, oficinas o pendrives.
 1. Copia `MoodleDesktop_Portable.exe` a tu pendrive.
 2. Ejecútalo. **No pedirá permisos de administrador**.
-3. Pon tus API Keys temporalmente en Ajustes.
+3. Pon tus API Keys temporalmente en **Configuración** (clic derecho en el ícono de la bandeja).
 4. Cuando cierres la ventana, la memoria RAM se vaciará y la PC quedará sin ningún rastro de tus configuraciones o claves.
 
 ### Opción C: Extensión de Chrome (`MoodleDesktop_Extension.zip`)
@@ -57,7 +58,6 @@ Si quieres modificar el código de la aplicación de escritorio (carpeta `PC/`),
    ```powershell
    pip install -r requirements.txt
    ```
-   *(Asegúrate de instalar PySide6, keyring, requests, mcp, etc)*
 
 ### Ejecutar en Desarrollo
 Puedes ejecutar las dos versiones directo desde el intérprete:
@@ -65,7 +65,7 @@ Puedes ejecutar las dos versiones directo desde el intérprete:
 - **Modo en RAM (Portable):** `python portable.py`
 
 ### Ejecutar los Tests
-La carpeta `PC/tests/` contiene una suite de `pytest` (smoke tests de importación y verificación del contrato del modo portable: que no escribe a disco ni toca el Almacén de Credenciales). Desde `PC/`:
+La carpeta `PC/tests/` contiene una suite de `pytest`: selección y caché de modelos de cada proveedor, que la API key no viaje en la URL, el contrato del modo portable (no escribe a disco ni toca el Almacén de Credenciales), la migración de claves desde FMoodle y el auto-updater. Los tests no hacen llamadas reales a las IAs. Desde `PC/`:
 ```powershell
 pip install -r requirements-dev.txt
 pytest
@@ -77,22 +77,45 @@ pytest
 
 Para generar tus propios `.exe`, Moodle Desktop cuenta con un script de compilación inteligente que usa `PyInstaller` encapsulado.
 
-1. Asegúrate de tener tu entorno virtual activo (`..venv\Scripts\activate`).
-2. Verifica que `pyinstaller` esté instalado:
-   ```powershell
-   pip install pyinstaller
-   ```
-3. Ejecuta el empaquetador:
+1. Asegúrate de tener tu entorno virtual activo (`.\.venv\Scripts\activate`). `pyinstaller` ya viene en `requirements.txt`.
+2. Ejecuta el empaquetador:
    ```powershell
    python build.py
    ```
-4. Esto limpiará las builds anteriores y creará una carpeta `PC/dist/` con las nuevas compilaciones, lista para distribuir.
+3. Esto limpiará las builds anteriores y creará una carpeta `PC/dist/` con las nuevas compilaciones, lista para distribuir.
 
 > **Nota:** todos los comandos de esta sección (`pip install`, `python main.py`, `python portable.py`, `python build.py`) se ejecutan desde la carpeta `PC/`.
 
 ### Crear un Instalador Profesional
 Si deseas generar un instalador con formato asistente (Next > Next > Install), puedes descargar **Inno Setup Compiler**. 
 Abre el archivo `PC/inno_setup.iss` con este programa y dale al botón "Compile". Generará el instalador automáticamente en la carpeta `PC/Output/`. *(Nota vital: Debes haber ejecutado `build.py` primero para que se genere la carpeta `PC/dist/`, o de lo contrario Inno Setup lanzará un error de "No files found").*
+
+### Publicar un Release
+Los ejecutables **no** se suben al repositorio: los compila GitHub Actions (`.github/workflows/release.yml`).
+1. Actualiza `PC/version.py` (y `rust/Cargo.toml`) con la nueva versión y mergea a `main`.
+2. Crea y sube el tag sobre `main`:
+   ```powershell
+   git tag -a MoodleDesktop-v3.9.1 -m "Moodle Desktop 3.9.1"
+   git push origin MoodleDesktop-v3.9.1
+   ```
+3. El workflow corre los tests, compila el portable, el instalador (Inno Setup) y la extensión, y publica el Release. Al quedar como *latest*, el auto-updater se lo ofrece a los usuarios.
+
+---
+
+## 🦀 Versión en Rust (experimental)
+
+La carpeta `rust/` tiene un port de la app de escritorio: tray, `Alt+Shift+Z`, overlay, proveedores con fallback, MCP y Configuración. Usa los mismos archivos de configuración y el mismo formato en el Credential Manager que la versión Python, así que comparten claves. Requiere [Rust](https://rustup.rs) estable.
+
+```powershell
+cd rust
+cargo build --release
+.\target\release\moodle_desktop.exe              # modo normal
+.\target\release\moodle_desktop.exe --portable   # solo RAM, como el portable
+.\target\release\moodle_desktop.exe --settings   # abre Configuración al iniciar
+cargo test --release
+```
+
+Todavía no incluye el auto-updater, el autoinicio ni Linux, y no se publica en los Releases. La comparación de rendimiento está en [`bench/RESULTS.md`](bench/RESULTS.md).
 
 ---
 
@@ -125,3 +148,4 @@ Moodle Desktop elige solo el modelo de cada proveedor (Gemini, Groq, Nvidia) y l
 - El resultado se guarda en `config.json` (`MODEL_CACHE`) durante **1 semana**; mientras tanto no hay llamadas extra. Si cambiás la API key, se vuelve a detectar.
 - Al vencer la semana se usa el modelo guardado y se actualiza en segundo plano, sin demorar la respuesta.
 - Si una consulta falla porque el modelo ya no existe (404 / "does not exist"), se vuelve a detectar al instante y se reintenta una vez.
+- Si la prueba de imagen falla por un error del proveedor (por ejemplo, una caída temporal), el modelo se usa igual sin verificar: no se guarda en la caché y se vuelve a probar en 1 hora. Si de verdad no ve imágenes, la consulta falla con el error real y se pasa al siguiente proveedor.
