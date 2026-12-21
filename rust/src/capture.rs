@@ -1,10 +1,15 @@
-//! Port de utils/capture.py (ruta Windows: monitor primario -> PNG -> base64, y pista de tema).
+//! Port de utils/capture.py: monitor primario -> PNG -> base64, y pista de tema.
 use base64::Engine;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
 
 pub fn grab() -> Result<RgbImage, String> {
+    // xcap puede entrar en pánico en compositores Wayland sin protocolo de captura (p. ej. WSLg).
+    std::panic::catch_unwind(grab_inner).unwrap_or_else(|_| Err("este escritorio no permite capturar la pantalla".into()))
+}
+
+fn grab_inner() -> Result<RgbImage, String> {
     let mons = xcap::Monitor::all().map_err(|e| e.to_string())?;
     let mon = mons.iter().find(|m| m.is_primary().unwrap_or(false)).or(mons.first()).ok_or("No hay monitores")?;
     let rgba = mon.capture_image().map_err(|e| e.to_string())?;

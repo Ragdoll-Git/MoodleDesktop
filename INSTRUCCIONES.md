@@ -6,6 +6,7 @@ Descargá lo que necesites de [GitHub Releases](https://github.com/Ragdoll-Git/M
 
 - **`MoodleDesktop_Installer.exe`**: instalación normal. Guarda la configuración en `%APPDATA%\MoodleDesktop` y puede iniciar con Windows.
 - **`MoodleDesktop_Portable.exe`**: no se instala ni pide permisos de administrador. Todo queda en RAM (ni archivos ni Credential Manager) y se borra al cerrar.
+- **`MoodleDesktop_Rust.exe`** / **`MoodleDesktop_Rust_linux`**: la versión en Rust, un solo ejecutable sin instalación (en Linux: `chmod +x MoodleDesktop_Rust_linux`). Ver la sección 4.
 - **`MoodleDesktop_Extension.zip`**: descomprimilo, abrí `chrome://extensions`, activá el *Modo de desarrollador*, elegí **Cargar descomprimida** con la carpeta que tiene `manifest.json` y cargá tus claves en las **Opciones** de la extensión.
 
 ## 2. Configurar
@@ -54,7 +55,7 @@ Los `.exe` no se versionan: los compila GitHub Actions (`.github/workflows/relea
 
 ## 4. Versión Rust
 
-La app ya fue portada a Rust: `rust/` tiene tray, Alt+Shift+Z, overlay translúcido con el mismo slider de opacidad, proveedores con fallback, MCP y Configuración. Comparte configuración y claves con la versión Python. Requiere [Rust](https://rustup.rs) estable.
+La app ya fue portada a Rust, para Windows y Linux: tray, Alt+Shift+Z, overlay translúcido con el slider de opacidad, proveedores con fallback, MCP, Configuración, autoinicio y auto-actualización (pestaña **Actualizaciones**: descarga el ejecutable nuevo del último release y lo reemplaza). Comparte configuración, claves y la entrada de autoinicio con la versión Python, así que nunca arrancan las dos. Para compilarla hace falta [Rust](https://rustup.rs) estable.
 
 ```powershell
 cd rust
@@ -65,9 +66,15 @@ cargo build --release
 cargo test --release
 ```
 
-Todavía le faltan el auto-updater, el autoinicio y Linux; mientras tanto, los Releases siguen publicando la versión Python.
+**En Linux** (X11 o Wayland):
 
-## 5. Linux (pruebas)
+- Compilar requiere `pkg-config clang libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libxkbcommon-dev`. Para ejecutar alcanza con un escritorio normal (en X11 también `libxkbcommon-x11-0`).
+- Hotkey: en X11 funciona directo; en Wayland se lee el teclado con evdev, así que tu usuario tiene que estar en el grupo `input` (`sudo usermod -aG input $USER` y volver a iniciar sesión).
+- Captura: en Wayland usa el portal de screenshot (GNOME, KDE) o el protocolo de wlroots (Sway, Hyprland). Si el escritorio no permite capturar, el overlay muestra el error.
+- Claves: en el Secret Service (gnome-keyring, KWallet), con el mismo formato que `keyring` de Python.
+- Tray: por StatusNotifierItem (KDE, y GNOME con la extensión AppIndicator). Sin bandeja, Configuración se abre al iniciar.
+
+## 5. Versión Python en Linux (pruebas)
 
 `PC/main.py` corre en X11 (hotkey con `pynput`) y Wayland (hotkey con `evdev`; tu usuario tiene que estar en el grupo `input`).
 

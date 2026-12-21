@@ -1,6 +1,6 @@
-//! Port de utils/config.py: mismos archivos (%APPDATA%\MoodleDesktop\{config,prompts}.json),
-//! mismas claves, y las API keys en el Credential Manager con el mismo esquema que `keyring`
-//! de Python, así ambas versiones comparten configuración y claves.
+//! Port de utils/config.py: mismos archivos (%APPDATA%\MoodleDesktop o ~/.config/MoodleDesktop),
+//! mismas claves, y las API keys en el Credential Manager (Windows) o el Secret Service (Linux)
+//! con el mismo esquema que `keyring` de Python, así ambas versiones comparten configuración y claves.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, path::PathBuf, sync::{LazyLock, Mutex}};
@@ -45,7 +45,7 @@ impl Store {
             return s;
         }
         // ponytail: sin migración de claves viejas en config.json; la versión Python ya la hizo.
-        let dir = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("MoodleDesktop");
+        let dir = config_root().join("MoodleDesktop");
         let _ = std::fs::create_dir_all(&dir);
         if let Some(m) = read::<Map<String, Value>, _>(&dir.join("config.json"), &s.data) {
             s.data.extend(m);
@@ -55,6 +55,16 @@ impl Store {
         }
         s.dir = Some(dir);
         s
+    }
+}
+
+/// %APPDATA% en Windows; $XDG_CONFIG_HOME o ~/.config en Linux (igual que utils/config.py).
+pub fn config_root() -> PathBuf {
+    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        var("APPDATA").unwrap_or_default()
+    } else {
+        var("XDG_CONFIG_HOME").unwrap_or_else(|| var("HOME").unwrap_or_default().join(".config"))
     }
 }
 
@@ -124,6 +134,7 @@ pub fn set_secret(name: &str, value: &str) {
 /// Credential Manager con el mismo esquema que python-keyring (WinVaultKeyring):
 /// el último set vive en target "MoodleDesktop" (UserName = nombre de la clave) y
 /// los anteriores se mueven a "<clave>@MoodleDesktop". Blob en UTF-16LE.
+#[cfg(windows)]
 mod cred {
     use std::ptr::null_mut;
     use windows_sys::Win32::Security::Credentials::*;
@@ -211,6 +222,65 @@ mod cred {
     }
 }
 
+/// Secret Service (gnome-keyring, KWallet...) con los atributos de python-keyring
+/// (SecretServiceKeyring): {service, username}, en la colección por defecto.
+#[cfg(target_os = "linux")]
+mod cred {
+    use secret_service::{EncryptionType, blocking::SecretService};
+    use std::collections::HashMap;
+
+    const SERVICE: &str = "MoodleDesktop";
+    const LEGACY: &str = "FMoodle";
+
+    fn with<T>(f: impl FnOnce(&SecretService) -> Result<T, secret_service::Error>) -> Option<T> {
+        let r = SecretService::connect(EncryptionType::Dh).and_then(|ss| f(&ss));
+        r.map_err(|e| eprintln!("[WARN] Secret Service: {e}")).ok()
+    }
+
+    fn get_in(svc: &str, user: &str) -> Option<String> {
+        with(|ss| {
+            let found = ss.search_items(HashMap::from([("service", svc), ("username", user)]))?;
+            let Some(item) = found.unlocked.first().or(found.locked.first()) else { return Ok(None) };
+            item.unlock()?;
+            Ok(String::from_utf8(item.get_secret()?).ok())
+        })
+        .flatten()
+    }
+
+    fn delete_in(svc: &str, user: &str) {
+        with(|ss| {
+            let found = ss.search_items(HashMap::from([("service", svc), ("username", user)]))?;
+            for item in found.unlocked.iter().chain(&found.locked) {
+                item.delete()?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Lee la clave; si solo existe con el nombre viejo (FMoodle), la mueve al nuevo.
+    pub fn get(user: &str) -> Option<String> {
+        get_in(SERVICE, user).or_else(|| {
+            let v = get_in(LEGACY, user)?;
+            set(user, &v);
+            delete_in(LEGACY, user);
+            Some(v)
+        })
+    }
+
+    pub fn set(user: &str, secret: &str) {
+        with(|ss| {
+            let attrs = HashMap::from([("application", "Python keyring library"), ("service", SERVICE), ("username", user)]);
+            let label = format!("Password for '{user}' on '{SERVICE}'");
+            ss.get_default_collection()?.create_item(&label, attrs, secret.as_bytes(), true, "text/plain")?;
+            Ok(())
+        });
+    }
+
+    pub fn delete(user: &str) {
+        delete_in(SERVICE, user);
+    }
+}
+
 #[cfg(test)]
 pub use cred::{get as cred_get, set as cred_set, delete as cred_delete};
 
@@ -229,5 +299,12 @@ mod tests {
         assert_eq!(super::cred_get("ZZ_PY_API_KEY").as_deref(), Some("py-ñ-secret"));
         super::cred_delete("ZZ_PY_API_KEY");
         assert_eq!(super::cred_get("ZZ_PY_API_KEY"), None);
+    }
+    /// Requiere ZZ_OLD_API_KEY guardada con el servicio viejo "FMoodle" (desde Python).
+    #[test]
+    #[ignore]
+    fn interop_migra_fmoodle() {
+        assert_eq!(super::cred_get("ZZ_OLD_API_KEY").as_deref(), Some("vieja"));
+        super::cred_delete("ZZ_OLD_API_KEY");
     }
 }

@@ -11,15 +11,12 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
-
     steps:
-    - name: Checkout Code
-      uses: actions/checkout@v7
+    - uses: actions/checkout@v7
 
-    - name: Setup Python
-      uses: actions/setup-python@v7
+    - uses: actions/setup-python@v7
       with:
         python-version: '3.11'
         cache: 'pip'
@@ -49,7 +46,7 @@ jobs:
       run: |
         $v = "${{ steps.version.outputs.version }}"
         "__version__ = `"$v`"" | Out-File -FilePath PC/version.py -Encoding utf8
-        Get-Content PC/version.py
+        (Get-Content rust/Cargo.toml) -replace '^version = ".*"', "version = `"$v`"" | Set-Content rust/Cargo.toml
 
     - name: Run Tests
       working-directory: PC
@@ -67,18 +64,67 @@ jobs:
       working-directory: PC
       run: '"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=${{ steps.version.outputs.version }} inno_setup.iss'
 
-    - name: Package Chrome Extension
-      shell: pwsh
-      run: Compress-Archive -Path extension/* -DestinationPath MoodleDesktop_Extension.zip -Force
+    - name: Build Rust version
+      working-directory: rust
+      run: |
+        cargo test --release
+        cargo build --release
 
-    - name: Create Release and Upload Assets
-      uses: softprops/action-gh-release@v3
-      if: startsWith(github.ref, 'refs/tags/')
+    - name: Collect assets
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force out | Out-Null
+        Compress-Archive -Path extension/* -DestinationPath out/MoodleDesktop_Extension.zip -Force
+        Copy-Item PC/dist/MoodleDesktop_Portable.exe, PC/Output/MoodleDesktop_Installer.exe out/
+        Copy-Item rust/target/release/moodle_desktop.exe out/MoodleDesktop_Rust.exe
+
+    - uses: actions/upload-artifact@v7
       with:
-        files: |
-          PC/dist/MoodleDesktop_Portable.exe
-          PC/Output/MoodleDesktop_Installer.exe
-          MoodleDesktop_Extension.zip
+        name: windows
+        path: out/*
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y pkg-config clang libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libxkbcommon-dev
+
+    - name: Write app version
+      run: |
+        if [[ "${{ github.ref_name }}" =~ ([0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then
+          sed -i "0,/^version = \".*\"/s//version = \"${BASH_REMATCH[1]}\"/" rust/Cargo.toml
+        fi
+        grep -m1 '^version' rust/Cargo.toml
+
+    - name: Build Rust version
+      working-directory: rust
+      run: |
+        cargo test --release
+        cargo build --release
+        mkdir -p ../out && cp target/release/moodle_desktop ../out/MoodleDesktop_Rust_linux
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: linux
+        path: out/*
+
+  release:
+    needs: [windows, linux]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        path: out
+        merge-multiple: true
+
+    - uses: softprops/action-gh-release@v3
+      with:
+        files: out/*
         draft: false
         prerelease: false
         generate_release_notes: true
