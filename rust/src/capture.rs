@@ -14,10 +14,9 @@ pub fn grab() -> Result<RgbImage, String> {
     Ok(RgbImage::from_raw(w, h, rgb).unwrap())
 }
 
-pub fn png(img: &RgbImage, fast: bool) -> Vec<u8> {
+pub fn png(img: &RgbImage) -> Vec<u8> {
     let mut out = Vec::new();
-    let level = if fast { CompressionType::Fast } else { CompressionType::Default };
-    PngEncoder::new_with_quality(&mut out, level, PngFilter::Adaptive)
+    PngEncoder::new_with_quality(&mut out, CompressionType::Default, PngFilter::Adaptive)
         .write_image(img.as_raw(), img.width(), img.height(), ExtendedColorType::Rgb8)
         .expect("codificar PNG en memoria");
     out
@@ -46,7 +45,7 @@ mod tests {
         let black = image::RgbImage::from_pixel(100, 100, image::Rgb([5, 5, 5]));
         assert_eq!(super::theme(&white), "light");
         assert_eq!(super::theme(&black), "dark");
-        let png = super::png(&white, false);
+        let png = super::png(&white);
         assert_eq!(&png[1..4], b"PNG");
     }
 }

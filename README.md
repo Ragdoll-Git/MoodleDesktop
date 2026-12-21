@@ -10,7 +10,7 @@ Asistente de IA de escritorio para Windows (Linux en desarrollo) pensado para es
 - **Autoinicio y auto-actualización** desde Configuración.
 - **Extensión de Chrome/Edge** con la misma idea dentro del navegador (Gemini, Groq, ChatGPT y Claude).
 
-Hay también una versión experimental en Rust (`rust/`), más liviana y rápida de abrir; la comparación está en [`bench/RESULTS.md`](bench/RESULTS.md).
+**La app ya fue portada a Rust** (`rust/`): misma funcionalidad principal, un solo `.exe` de ~10 MB que abre en ~0,2 s y muestra el overlay en ~30 ms (contra ~0,5–1,9 s y 80–250 ms en Python). Comparte configuración y claves con la versión Python.
 
 ## Descarga
 
@@ -21,6 +21,5 @@ Instalador, portable y extensión están en [GitHub Releases](https://github.com
 | Carpeta | Contenido |
 |---|---|
 | `PC/` | App de escritorio (Python/PySide6): `core/` proveedores y MCP, `ui/` overlay y Configuración, `utils/` config, captura y autoinicio, `tests/` |
-| `rust/` | Port experimental en Rust (`eframe`/`egui`) |
+| `rust/` | Versión en Rust (`eframe`/`egui`) |
 | `extension/` | Extensión de Chrome (Manifest V3) |
-| `bench/` | Benchmarks Python vs. Rust |

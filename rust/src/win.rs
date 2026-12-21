@@ -47,8 +47,3 @@ pub fn hide(hwnd: isize) {
 pub fn is_visible(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(hwnd as HWND) != 0 }
 }
-
-/// Para el modo --bench (sin winit): capturar en píxeles físicos, como hace mss.
-pub fn dpi_aware() {
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-}
