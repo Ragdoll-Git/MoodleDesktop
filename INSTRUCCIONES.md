@@ -68,7 +68,7 @@ cargo test --release
 
 **En Linux** (X11 o Wayland):
 
-- Compilar requiere `pkg-config clang libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libxkbcommon-dev`. Para ejecutar alcanza con un escritorio normal (en X11 también `libxkbcommon-x11-0`).
+- Compilar requiere `pkg-config clang libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev libxkbcommon-dev`. Para ejecutar alcanza con un escritorio normal (en X11 también `libxkbcommon-x11-0`).
 - Hotkey: en X11 funciona directo; en Wayland se lee el teclado con evdev, así que tu usuario tiene que estar en el grupo `input` (`sudo usermod -aG input $USER` y volver a iniciar sesión).
 - Captura: en Wayland usa el portal de screenshot (GNOME, KDE) o el protocolo de wlroots (Sway, Hyprland). Si el escritorio no permite capturar, el overlay muestra el error.
 - Claves: en el Secret Service (gnome-keyring, KWallet), con el mismo formato que `keyring` de Python.
