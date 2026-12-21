@@ -57,8 +57,8 @@ def _groq_is_vision(model_id):
 
 def _detect_gemini_model(api_key):
     """Lista los modelos de Gemini y elige uno multimodal apto (prefiere flash)."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key.strip()}"
-    resp = requests.get(url, timeout=15)
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
+    resp = requests.get(url, headers={"x-goog-api-key": api_key.strip()}, timeout=15)
     resp.raise_for_status()
     candidates = []
     for m in resp.json().get("models", []):
@@ -164,8 +164,8 @@ _last_refresh_attempt = {}
 def _list_ids(provider, api_key):
     """IDs de modelos que expone el proveedor."""
     if provider == "gemini":
-        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key.strip()}"
-        resp = requests.get(url, timeout=15)
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
+        resp = requests.get(url, headers={"x-goog-api-key": api_key.strip()}, timeout=15)
         resp.raise_for_status()
         return [m["name"].replace("models/", "") for m in resp.json().get("models", [])
                 if "generateContent" in m.get("supportedGenerationMethods", []) and m.get("name")]
@@ -210,7 +210,8 @@ def _ask_raw(provider, api_key, model, question, base64_image, timeout, max_toke
 
 
 def _probe_model(provider, api_key, model):
-    """Devuelve (anda_con_texto, ve_imagenes) con dos consultas mínimas."""
+    """Devuelve (anda_con_texto, ve_imagenes) con dos consultas mínimas. ve_imagenes es
+    None si la prueba de imagen dio error (p. ej. caída temporal del proveedor)."""
     try:
         text = _ask_raw(provider, api_key, model, "Responde solo con la palabra OK.", None, _PROBE_TIMEOUT)
         if not text or not text.strip():
@@ -224,7 +225,7 @@ def _probe_model(provider, api_key, model):
         return True, any(w in (ans or "").lower() for w in ("rojo", "red"))
     except Exception as exc:
         logging.info(f"Prueba de imagen falló en {provider}/{model}: {exc}")
-        return True, False
+        return True, None
 
 
 def _detect_verified(provider, api_key):
@@ -240,7 +241,7 @@ def _detect_verified(provider, api_key):
             pool = ThreadPoolExecutor(max_workers=len(cands))
             try:
                 futures = [pool.submit(_probe_model, provider, api_key, m) for m in cands]
-                text_only = None
+                text_only, uncertain = None, False
                 for model, fut in zip(cands, futures):
                     text_ok, vision_ok = fut.result()
                     if vision_ok:
@@ -248,9 +249,12 @@ def _detect_verified(provider, api_key):
                                 "multimodal": True, "verified": True}
                     if text_ok and text_only is None:
                         text_only = model
+                    uncertain |= text_ok and vision_ok is None
                 if text_only:
+                    # Si alguna prueba de imagen dio error, "solo texto" no está confirmado:
+                    # no se guarda una semana y se vuelve a probar en 1 h.
                     return {"model": text_only, "name": f"{labels[provider]} ({text_only})",
-                            "multimodal": False, "verified": True}
+                            "multimodal": False, "verified": not uncertain}
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
     except Exception as exc:
@@ -287,6 +291,8 @@ def _store(provider, api_key, info):
     # quedar fijada una semana.
     if info.get("verified"):
         _disk_set(provider, api_key, info)
+    else:
+        _last_refresh_attempt[provider] = time.time()   # recién probado: reintentar en 1 h
 
 
 def _refresh_async(provider, api_key):
@@ -315,7 +321,10 @@ def _refresh_async(provider, api_key):
 def _resolve_model(provider, api_key):
     cache_key = (provider, api_key.strip())
     if cache_key in _model_cache:
-        return _model_cache[cache_key]
+        info = _model_cache[cache_key]
+        if not info.get("verified"):
+            _refresh_async(provider, api_key)   # limitado a un intento por hora
+        return info
 
     if provider not in SUPPORTED_PROVIDERS:
         raise Exception(f"Proveedor no soportado: {provider}")
@@ -354,8 +363,9 @@ def _is_model_error(exc):
 # ----------------------------- Llamadas a la API -----------------------------
 
 def _fetch_gemini_with_retry(model, payload, api_key, retries=1, timeout=30):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key.strip()}"
-    headers = {"Content-Type": "application/json"}
+    # La key va en el header y no en la URL: requests incluye la URL en sus excepciones.
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key.strip()}
     last = None
     for attempt in range(retries + 1):
         try:

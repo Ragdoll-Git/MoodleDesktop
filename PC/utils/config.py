@@ -14,6 +14,7 @@ def get_resource_path(relative_path):
 CONFIG_FILE = "config.json"
 PROMPTS_FILE = "prompts.json"
 SERVICE_NAME = "MoodleDesktop"
+LEGACY_SERVICE_NAME = "FMoodle"
 
 DEFAULT_CONFIG = {
     "MCP_ENABLED": False,
@@ -131,6 +132,15 @@ class ConfigManager:
             if self.is_portable:
                 return self.portable_secrets.get(key, default)
             val = keyring.get_password(SERVICE_NAME, key)
+            if val is None:
+                # Claves guardadas antes del rename FMoodle -> MoodleDesktop: se mueven al nombre nuevo.
+                val = keyring.get_password(LEGACY_SERVICE_NAME, key)
+                if val is not None:
+                    keyring.set_password(SERVICE_NAME, key, val)
+                    try:
+                        keyring.delete_password(LEGACY_SERVICE_NAME, key)
+                    except keyring.errors.PasswordDeleteError:
+                        pass
             return val if val is not None else default
         elif key == "CUSTOM_PROMPTS":
             return self.prompts
