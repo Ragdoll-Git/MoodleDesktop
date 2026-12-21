@@ -43,7 +43,7 @@ Las respuestas no llegan más rápido, porque dependen de la IA.
 
 ## Hallazgos colaterales
 
-- **`PC/Releases/FMoodle_Portable.exe` está roto y desactualizado.** Al abrirlo muestra *"module 'main' has no attribute 'run'"* y nunca llega al tray. **Corregido:** se reconstruyó con `build.py`.
+- **`PC/Releases/FMoodle_Portable.exe` está roto y desactualizado.** Al abrirlo muestra *"module 'main' has no attribute 'run'"* y nunca llega al tray. **Corregido:** la carpeta se quitó del repo; los ejecutables se publican en GitHub Releases.
   Es un build viejo, de la época "FMoodle". El código actual compila bien con `build.py`, y para medir usé `PC/dist/` recién compilado.
 - **Python puede mostrar la API key de Gemini.** `requests.raise_for_status()` incluye la URL con `?key=...` en el mensaje de la excepción. **Corregido:** la key ahora va en el header `x-goog-api-key` (test `test_gemini_key_no_va_en_la_url`).
   Ese mensaje termina en `logging.warning` y, si la heurística de respaldo también falla, en el error que se muestra en el overlay.

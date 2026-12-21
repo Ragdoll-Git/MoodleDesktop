@@ -6,7 +6,7 @@ Este documento detalla cómo utilizar, instalar y compilar **Moodle Desktop** de
 
 ## 1. Instalación Rápida (Usuarios Finales)
 
-Si solo quieres usar el programa, dirígete a la carpeta `PC/Releases/` en el código fuente (o descárgalos desde GitHub Releases) y elige tu versión preferida:
+Si solo quieres usar el programa, descárgalo desde [GitHub Releases](https://github.com/Ragdoll-Git/MoodleDesktop/releases/latest) y elige tu versión preferida:
 
 ### Opción A: Instalador Persistente (`MoodleDesktop_Installer.exe`)
 Ideal para tu computadora personal de uso diario.
